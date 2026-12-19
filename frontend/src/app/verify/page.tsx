@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useMemo } from 'react';
+import { Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { RouteStateScreen } from '@/components/route-state/RouteStateScreen';
 import { Card } from '@/components/ui/card';
@@ -31,6 +31,7 @@ function VerifyContent() {
     const {
         loading,
         credential,
+        checkedAt,
         error,
         errorCode,
         integrityStatus,
@@ -44,13 +45,6 @@ function VerifyContent() {
         startScanner,
         setScanMode,
     } = useCredentialVerification(tokenId);
-
-    // Pinned once per mount so the printed record shows when the check ran,
-    // not when the page happened to re-render.
-    const checkedAt = useMemo(
-        () => new Date().toLocaleString('en-US', { dateStyle: 'long', timeStyle: 'short' }),
-        [],
-    );
 
     if (!tokenId && !loading && !credential) {
         return (
@@ -125,7 +119,7 @@ function VerifyContent() {
                 credential={credential}
                 integrityStatus={integrityStatus}
                 detail={verificationDetail}
-                checkedAt={checkedAt}
+                checkedAt={checkedAt ?? ''}
             />
 
             {/*

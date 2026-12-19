@@ -80,6 +80,7 @@ export function useCredentialVerification(tokenId: string | null) {
     const scannerRef = useRef<any>(null);
     const [loading, setLoading] = useState(true);
     const [credential, setCredential] = useState<CredentialData | null>(null);
+    const [checkedAt, setCheckedAt] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [errorCode, setErrorCode] = useState<VerificationErrorCode | null>(null);
     const [verificationStatus, setVerificationStatus] = useState<'valid' | 'invalid' | 'revoked' | null>(null);
@@ -127,7 +128,21 @@ export function useCredentialVerification(tokenId: string | null) {
             setError(null);
             setErrorCode(null);
             const response = await fetch(`/api/verify/${encodeURIComponent(token)}`);
-            const payload = await response.json();
+            const contentType = response.headers
+                .get('content-type')
+                ?.split(';', 1)[0]
+                .trim()
+                .toLowerCase();
+            if (!contentType || (!contentType.endsWith('/json') && !contentType.endsWith('+json'))) {
+                throw new Error('Credential verification is temporarily unavailable. Please try again.');
+            }
+
+            let payload: Awaited<ReturnType<typeof response.json>>;
+            try {
+                payload = await response.json();
+            } catch {
+                throw new Error('Credential verification is temporarily unavailable. Please try again.');
+            }
 
             if (!response.ok || !payload?.success || !payload?.credential) {
                 responseErrorCode = getVerificationErrorCode(payload?.code);
@@ -173,6 +188,9 @@ export function useCredentialVerification(tokenId: string | null) {
                       ? 'MISMATCH'
                       : 'VERIFIED');
             setCredential(transformedData);
+            setCheckedAt(
+                new Date().toLocaleString('en-US', { dateStyle: 'long', timeStyle: 'short' }),
+            );
             setVerificationStatus(
                 reasonCode === 'REVOKED'
                     ? 'revoked'
@@ -316,6 +334,7 @@ export function useCredentialVerification(tokenId: string | null) {
     return {
         loading,
         credential,
+        checkedAt,
         error,
         errorCode,
         verificationStatus,
