@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { activeNetwork } from '@/lib/stellar';
 import { isConsoleNavItemActive, type ConsoleNav } from '@/lib/consoleNav';
+import { focusBounds, isFocusable } from '@/lib/focusTrap';
 import { useAuth } from '@/contexts/AuthContext';
 
 interface ConsoleShellProps {
@@ -220,6 +221,9 @@ export function ConsoleShell({
     const router = useRouter();
     const { signOut } = useAuth();
     const [mobileOpen, setMobileOpen] = useState(false);
+    const drawerRef = useRef<HTMLElement>(null);
+    const triggerRef = useRef<HTMLButtonElement>(null);
+    const returnFocusRef = useRef<HTMLElement | null>(null);
 
     // Every console signs out the same way; pages only pass `onSignOut` when
     // they need something other than "sign out, then go home".
@@ -247,13 +251,48 @@ export function ConsoleShell({
         };
     }, [mobileOpen]);
 
+    // Dialog semantics: move focus in, keep Tab inside, restore on close.
     useEffect(() => {
         if (!mobileOpen) return;
+        const drawer = drawerRef.current;
+        if (!drawer) return;
+
+        returnFocusRef.current = document.activeElement as HTMLElement | null;
+
+        const focusables = () => Array.from(
+            drawer.querySelectorAll<HTMLElement>('a[href],button:not([disabled]),input:not([disabled]),[tabindex]:not([tabindex="-1"])'),
+        ).filter((el) => isFocusable({
+            tagName: el.tagName,
+            disabled: (el as HTMLButtonElement).disabled,
+            getAttribute: (name: string) => el.getAttribute(name),
+        }));
+
+        const initial = focusables()[0] ?? drawer;
+        initial.focus();
+
         const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') setMobileOpen(false);
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                setMobileOpen(false);
+                return;
+            }
+            if (event.key !== 'Tab') return;
+            const items = focusables();
+            if (items.length === 0) { event.preventDefault(); drawer.focus(); return; }
+            const first = items[0];
+            const last = items[items.length - 1];
+            const active = document.activeElement as HTMLElement;
+            if (event.shiftKey && active === first) { event.preventDefault(); last.focus(); }
+            else if (!event.shiftKey && active === last) { event.preventDefault(); first.focus(); }
+            else if (!drawer.contains(active)) { event.preventDefault(); first.focus(); }
         };
-        window.addEventListener('keydown', onKeyDown);
-        return () => window.removeEventListener('keydown', onKeyDown);
+        drawer.addEventListener('keydown', onKeyDown);
+        return () => {
+            drawer.removeEventListener('keydown', onKeyDown);
+            // Restore focus to the trigger that opened the drawer.
+            const trigger = returnFocusRef.current ?? triggerRef.current;
+            trigger?.focus();
+        };
     }, [mobileOpen]);
 
     return (
@@ -272,7 +311,14 @@ export function ConsoleShell({
                         className="fixed inset-0 z-40 bg-foreground/40 backdrop-blur-sm"
                         onClick={() => setMobileOpen(false)}
                     />
-                    <aside className="fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] border-r border-border bg-background shadow-xl">
+                    <aside
+                        ref={drawerRef}
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label="Navigation"
+                        tabIndex={-1}
+                        className="fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] border-r border-border bg-background shadow-xl outline-none"
+                    >
                         <SidebarContent
                             nav={nav}
                             onSignOut={handleSignOut}
@@ -286,6 +332,7 @@ export function ConsoleShell({
                 {/* Mobile top bar — only holds the drawer toggle. */}
                 <header className="sticky top-0 z-30 flex h-16 items-center gap-3 border-b border-border bg-background/85 px-4 backdrop-blur-xl lg:hidden">
                     <Button
+                        ref={triggerRef}
                         variant="ghost"
                         size="sm"
                         onClick={() => setMobileOpen((open) => !open)}
