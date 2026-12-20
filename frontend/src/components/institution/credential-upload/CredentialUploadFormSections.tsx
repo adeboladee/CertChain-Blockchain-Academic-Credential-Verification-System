@@ -167,20 +167,20 @@ export function CredentialUploadFormSections({
                                 <div className="flex items-start gap-3">
                                     <div className="flex-1 grid grid-cols-1 gap-3 md:grid-cols-4">
                                         <div>
-                                            <Label className="text-xs">Subject Name</Label>
-                                            <Input placeholder="Mathematics" value={subject.name} onChange={(e) => updateSubject(subject.id, 'name', e.target.value)} className="h-9" />
+                                            <Label htmlFor={`subject-name-${subject.id}`} className="text-xs">Subject Name</Label>
+                                            <Input id={`subject-name-${subject.id}`} placeholder="Mathematics" value={subject.name} onChange={(e) => updateSubject(subject.id, 'name', e.target.value)} className="h-9" />
                                         </div>
                                         <div>
-                                            <Label className="text-xs">Marks Obtained</Label>
-                                            <Input type="number" placeholder="85" value={subject.marks} onChange={(e) => updateSubject(subject.id, 'marks', e.target.value)} className="h-9" />
+                                            <Label htmlFor={`subject-marks-${subject.id}`} className="text-xs">Marks Obtained</Label>
+                                            <Input id={`subject-marks-${subject.id}`} type="number" placeholder="85" value={subject.marks} onChange={(e) => updateSubject(subject.id, 'marks', e.target.value)} className="h-9" />
                                         </div>
                                         <div>
-                                            <Label className="text-xs">Max Marks</Label>
-                                            <Input type="number" placeholder="100" value={subject.maxMarks} onChange={(e) => updateSubject(subject.id, 'maxMarks', e.target.value)} className="h-9" />
+                                            <Label htmlFor={`subject-max-${subject.id}`} className="text-xs">Max Marks</Label>
+                                            <Input id={`subject-max-${subject.id}`} type="number" placeholder="100" value={subject.maxMarks} onChange={(e) => updateSubject(subject.id, 'maxMarks', e.target.value)} className="h-9" />
                                         </div>
                                         <div>
-                                            <Label className="text-xs">Grade (Optional)</Label>
-                                            <Input placeholder="A" value={subject.grade || ''} onChange={(e) => updateSubject(subject.id, 'grade', e.target.value)} className="h-9" />
+                                            <Label htmlFor={`subject-grade-${subject.id}`} className="text-xs">Grade (Optional)</Label>
+                                            <Input id={`subject-grade-${subject.id}`} placeholder="A" value={subject.grade || ''} onChange={(e) => updateSubject(subject.id, 'grade', e.target.value)} className="h-9" />
                                         </div>
                                     </div>
                                     <div className="flex flex-col items-end gap-2 pt-5">
