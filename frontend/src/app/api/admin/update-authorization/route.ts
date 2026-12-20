@@ -31,7 +31,15 @@ export async function POST(request: NextRequest) {
 
         const supabase = getServiceRoleClient();
 
-        const { walletAddress, transactionHash } = await request.json();
+        const body = await request.json().catch(() => null);
+        if (body === null) {
+            return NextResponse.json(
+                { success: false, error: 'Invalid JSON body' },
+                { status: 400 },
+            );
+        }
+
+        const { walletAddress, transactionHash } = body;
 
         if (!walletAddress) {
             return NextResponse.json(
@@ -128,21 +136,19 @@ export async function POST(request: NextRequest) {
             });
         }
 
-        // If no institution found with this wallet, return info but don't fail
-        return NextResponse.json({
-            success: true,
-            message:
-                'Wallet authorized on blockchain. Institution will be linked when they connect.',
-            wallet: verification.walletAddress,
-            transactionHash: verification.transactionHash,
-        });
+        return NextResponse.json(
+            {
+                success: false,
+                error: 'Institution not found for wallet address',
+            },
+            { status: 404 },
+        );
     } catch (error) {
         captureException(error, { requestId, context: 'POST /api/admin/update-authorization' });
         return NextResponse.json(
             {
                 success: false,
                 error: 'Failed to update authorization',
-                details: error instanceof Error ? error.message : 'Unknown error',
             },
             { status: 500 },
         );

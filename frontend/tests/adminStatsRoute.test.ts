@@ -242,8 +242,9 @@ describe('GET /api/admin/stats', () => {
         const response = await GET(statsRequest());
 
         expect(response.status).toBe(500);
-        const payload = await response.json();
-        expect(payload.success).toBe(false);
-        expect(payload.error).toBe('Failed to fetch statistics');
+        await expect(response.json()).resolves.toEqual({
+            success: false,
+            error: 'Failed to fetch statistics',
+        });
     });
 });

@@ -166,6 +166,24 @@ describe('POST /api/institution/apikeys rate limiting', () => {
 // ─── notifications/trigger ────────────────────────────────────────────────────
 
 describe('POST /api/notifications/trigger rate limiting', () => {
+    it('returns 400 for malformed JSON', async () => {
+        const request = new Request('http://localhost/api/notifications/trigger', {
+            method: 'POST',
+            headers: { 'x-forwarded-for': '10.10.40.5', 'content-type': 'application/json' },
+            body: '{',
+        });
+
+        const response = await notificationsTriggerPOST(
+            request as Parameters<typeof notificationsTriggerPOST>[0],
+        );
+
+        expect(response.status).toBe(400);
+        await expect(response.json()).resolves.toEqual({
+            success: false,
+            error: 'Invalid JSON body',
+        });
+    });
+
     it('returns 429 with Retry-After after the IP limit is exceeded', async () => {
         await assertRateLimitEnforced(
             (req) => notificationsTriggerPOST(req as Parameters<typeof notificationsTriggerPOST>[0]),
