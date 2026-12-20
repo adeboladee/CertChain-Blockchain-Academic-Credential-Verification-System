@@ -239,7 +239,7 @@ export function ensureModalA11y(): void {
     // container no identifying tag, id or class we could target, and the
     // SVG-path match is specific enough that a wider scope costs nothing —
     // a button that already has a name is skipped, and one without a matching
-    * path is left alone.
+    // path is left alone.
     const sweep = () => {
         // Order matters: the labels are what the other two repairs locate the
         // buttons and the dialog card by.
