@@ -89,7 +89,6 @@ function InstitutionDetailContent() {
     const [generatedLink, setGeneratedLink] = useState<{
         url: string;
         type: string;
-        expiresInHours: number;
     } | null>(null);
     const [copiedLink, setCopiedLink] = useState(false);
 
@@ -139,7 +138,6 @@ function InstitutionDetailContent() {
                 success: boolean;
                 link: string;
                 type: string;
-                expiresInHours: number;
                 message: string;
             }>(`/api/admin/institutions/${institutionId}/recovery-link`, {
                 method: 'POST',
@@ -149,7 +147,6 @@ function InstitutionDetailContent() {
             setGeneratedLink({
                 url: result.link,
                 type: result.type,
-                expiresInHours: result.expiresInHours,
             });
 
             toast.success(result.message || 'Direct access link generated successfully');
@@ -209,7 +206,6 @@ function InstitutionDetailContent() {
                 setGeneratedLink({
                     url: result.inviteLink,
                     type: 'recovery',
-                    expiresInHours: 24,
                 });
             }
 
@@ -562,7 +558,7 @@ function InstitutionDetailContent() {
                                     <div className="rounded-lg border border-primary/30 bg-primary/5 p-3 space-y-2 mt-3 animate-in fade-in">
                                         <div className="flex items-center justify-between text-xs">
                                             <span className="font-semibold text-primary capitalize">
-                                                {generatedLink.type} Link Generated (Single-Use · Valid {generatedLink.expiresInHours}h)
+                                                {generatedLink.type} Link Generated (Single-Use · Provider-defined expiry)
                                             </span>
                                             <span className="text-[11px] text-muted-foreground">
                                                 Previous links invalidated

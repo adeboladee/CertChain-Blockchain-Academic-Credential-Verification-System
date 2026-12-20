@@ -37,7 +37,14 @@ export async function POST(request: NextRequest) {
         });
         if (userRateLimitResponse) return userRateLimitResponse;
 
-        const body = await request.json();
+        const body = await request.json().catch(() => null);
+        if (body === null) {
+            return NextResponse.json(
+                { success: false, error: 'Invalid JSON body' },
+                { status: 400 },
+            );
+        }
+
         const { type, tokenId } = body;
 
         if (!['issued', 'revoked'].includes(type) || !tokenId) {

@@ -6,6 +6,7 @@ type MockDbState = {
     auditLogs: Array<Record<string, unknown>>;
     authUserEmail: string;
     profileRole: string;
+    generateLinkError: string | null;
 };
 
 const state: MockDbState = {
@@ -18,6 +19,7 @@ const state: MockDbState = {
     auditLogs: [],
     authUserEmail: 'admin@example.com',
     profileRole: 'admin',
+    generateLinkError: null,
 };
 
 vi.mock('@supabase/supabase-js', () => ({
@@ -43,14 +45,22 @@ vi.mock('@supabase/supabase-js', () => ({
                         data: { user: { id: 'admin-user-id', email: state.authUserEmail } },
                         error: null,
                     })),
-                    generateLink: vi.fn(async ({ type, email: _email }: { type: string; email: string }) => ({
-                        data: {
-                            properties: {
-                                action_link: `https://example.supabase.co/auth/v1/verify?token=single-use-${type}&type=${type}&redirect_to=http://localhost:3000/auth/reset-password`,
+                    generateLink: vi.fn(async ({ type, email: _email }: { type: string; email: string }) => {
+                        if (state.generateLinkError) {
+                            return {
+                                data: null,
+                                error: { message: state.generateLinkError },
+                            };
+                        }
+                        return {
+                            data: {
+                                properties: {
+                                    action_link: `https://example.supabase.co/auth/v1/verify?token=single-use-${type}&type=${type}&redirect_to=http://localhost:3000/auth/reset-password`,
+                                },
                             },
-                        },
-                        error: null,
-                    })),
+                            error: null,
+                        };
+                    }),
                 },
             },
             from: vi.fn((tableName: string) => ({
@@ -122,6 +132,7 @@ describe('POST /api/admin/institutions/[id]/recovery-link', () => {
             auth_user_id: 'user-cambridge-poc',
         };
         state.auditLogs = [];
+        state.generateLinkError = null;
     });
 
     it('generates a single-use recovery link and creates an audit record', async () => {
@@ -152,7 +163,8 @@ describe('POST /api/admin/institutions/[id]/recovery-link', () => {
         expect(response.status).toBe(200);
         expect(json.success).toBe(true);
         expect(json.link).toContain('single-use-recovery');
-        expect(json.expiresInHours).toBe(24);
+        expect(json).not.toHaveProperty('expiresInHours');
+        expect(json).not.toHaveProperty('inviteExpiresAt');
 
         expect(state.auditLogs.length).toBe(1);
         expect(state.auditLogs[0]).toMatchObject({
@@ -190,5 +202,34 @@ describe('POST /api/admin/institutions/[id]/recovery-link', () => {
         expect(response.status).toBe(200);
         expect(json.success).toBe(true);
         expect(json.link).toContain('single-use-invite');
+    });
+
+    it('does not expose provider error details', async () => {
+        state.generateLinkError = 'provider schema secret';
+        const { POST } = await import(
+            '../src/app/api/admin/institutions/[id]/recovery-link/route'
+        );
+
+        const request = new NextRequest(
+            'http://localhost:3000/api/admin/institutions/22222222-2222-4222-a222-222222222222/recovery-link',
+            {
+                method: 'POST',
+                headers: new Headers({
+                    authorization: 'Bearer valid-admin-token',
+                    'content-type': 'application/json',
+                }),
+                body: JSON.stringify({ type: 'recovery' }),
+            },
+        );
+
+        const response = await POST(request, {
+            params: Promise.resolve({ id: '22222222-2222-4222-a222-222222222222' }),
+        });
+
+        expect(response.status).toBe(500);
+        await expect(response.json()).resolves.toEqual({
+            success: false,
+            error: 'Failed to generate link',
+        });
     });
 });

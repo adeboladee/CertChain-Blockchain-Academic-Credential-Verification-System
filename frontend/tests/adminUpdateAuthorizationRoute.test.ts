@@ -36,6 +36,14 @@ function request(body: unknown): NextRequest {
     });
 }
 
+function malformedRequest(): NextRequest {
+    return new NextRequest('http://localhost:3000/api/admin/update-authorization', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{',
+    });
+}
+
 describe('admin update authorization route', () => {
     beforeEach(() => {
         vi.clearAllMocks();
@@ -140,5 +148,62 @@ describe('admin update authorization route', () => {
             error: 'Authorization transaction hash is required',
         });
         expect(mockVerifyAdminAuthorizationTransaction).not.toHaveBeenCalled();
+    });
+
+    it('returns 400 for malformed JSON', async () => {
+        const response = await POST(malformedRequest());
+
+        expect(response.status).toBe(400);
+        await expect(response.json()).resolves.toEqual({
+            success: false,
+            error: 'Invalid JSON body',
+        });
+        expect(mockVerifyAdminAuthorizationTransaction).not.toHaveBeenCalled();
+    });
+
+    it('returns 404 when no institution matches the authorized wallet', async () => {
+        mockVerifyAdminAuthorizationTransaction.mockResolvedValue({
+            ok: true,
+            walletAddress: 'GUNMATCHEDWALLET',
+            transactionHash: 'a'.repeat(64),
+            contractId: 'CCONTRACT',
+        });
+        mockSingle.mockResolvedValue({
+            data: null,
+            error: { code: 'PGRST116' },
+        });
+
+        const response = await POST(
+            request({
+                walletAddress: 'GUNMATCHEDWALLET',
+                transactionHash: 'A'.repeat(64),
+            }),
+        );
+
+        expect(response.status).toBe(404);
+        await expect(response.json()).resolves.toEqual({
+            success: false,
+            error: 'Institution not found for wallet address',
+        });
+        expect(mockUpdate).not.toHaveBeenCalled();
+    });
+
+    it('does not expose provider error details', async () => {
+        mockGetServiceRoleClient.mockImplementation(() => {
+            throw new Error('provider schema secret');
+        });
+
+        const response = await POST(
+            request({
+                walletAddress: 'GVERIFIEDWALLET',
+                transactionHash: 'A'.repeat(64),
+            }),
+        );
+
+        expect(response.status).toBe(500);
+        await expect(response.json()).resolves.toEqual({
+            success: false,
+            error: 'Failed to update authorization',
+        });
     });
 });

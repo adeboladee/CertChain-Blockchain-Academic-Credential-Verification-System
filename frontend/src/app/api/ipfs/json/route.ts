@@ -46,7 +46,14 @@ export async function POST(request: NextRequest) {
             return userRateLimitResponse;
         }
 
-        const payload = await request.json();
+        const payload = await request.json().catch(() => null);
+        if (payload === null) {
+            return NextResponse.json(
+                { success: false, error: 'Invalid JSON body' },
+                { status: 400 },
+            );
+        }
+
         const content = payload?.content;
         const validationError = validatePinataJson(content);
 

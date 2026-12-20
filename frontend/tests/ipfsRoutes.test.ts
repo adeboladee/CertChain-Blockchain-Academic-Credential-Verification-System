@@ -166,6 +166,26 @@ describe('IPFS upload routes', () => {
     });
 
     describe('validation still applies to authorized callers', () => {
+        it('returns 400 for malformed JSON', async () => {
+            const response = await postJson(
+                new NextRequest('http://localhost:3000/api/ipfs/json', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-forwarded-for': nextIp(),
+                    },
+                    body: '{',
+                }),
+            );
+
+            expect(response.status).toBe(400);
+            expect(await response.json()).toEqual({
+                success: false,
+                error: 'Invalid JSON body',
+            });
+            expect(mockPinJsonToPinata).not.toHaveBeenCalled();
+        });
+
         it('rejects unsupported file types', async () => {
             const badFile = new File([new Uint8Array(16)], 'notes.txt', { type: 'text/plain' });
             const response = await postFile(fileRequest({ file: badFile }));
