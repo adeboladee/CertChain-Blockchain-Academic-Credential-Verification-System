@@ -320,3 +320,22 @@ export function ConsoleShell({
         </div>
     );
 }
+
+// Focus trap for mobile console drawer
+const [mobileOpen, setMobileOpen] = useState(false);
+const triggerRef = useRef<HTMLButtonElement>(null);
+const [focusTrapSetup, setFocusTrapSetup] = useState(false);
+
+useEffect(() => {
+    if (mobileOpen && !focusTrapSetup) {
+        setupFocusTrap(true, triggerRef.current);
+        setFocusTrapSetup(true);
+    }
+    if (!mobileOpen && focusTrapSetup) {
+        tearDownFocusTrap();
+        setFocusTrapSetup(false);
+    }
+}, [mobileOpen, focusTrapSetup]);
+
+// Attach ref to the close button or drawer container
+// The drawer close button already has onClick={...setMobileOpen(false)}
