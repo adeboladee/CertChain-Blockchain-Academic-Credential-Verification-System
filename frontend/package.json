@@ -16,7 +16,7 @@
     "test:browser": "playwright test",
     "test:a11y": "playwright test tests/playwright/a11y.spec.ts",
     "test:load": "vitest run tests/load-endpoints.test.ts",
-    "test:security-headers": "bash scripts/check-security-headers.sh",
+    "test:security-headers": "bash scripts/check-security-headers.sh --self-test",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "format": "prettier --write .",
