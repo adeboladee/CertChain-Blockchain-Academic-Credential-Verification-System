@@ -18,6 +18,7 @@ import {
 } from '@/components/ui/dialog';
 import { revokeCredentialById } from '@/lib/credentialService';
 import { getIPFSUrl } from '@/lib/ipfs';
+import { getExplorerTxUrl } from '@/lib/stellar';
 import {
     ExternalLink,
     Search,
@@ -436,7 +437,7 @@ function CredentialCard({
     const metadata = credential.metadata?.credentialData || {};
     const ipfsUrl = credential.ipfs_hash ? getIPFSUrl(credential.ipfs_hash) : null;
     const blockchainUrl = credential.blockchain_hash
-        ? `https://stellar.expert/explorer/testnet/tx/${credential.blockchain_hash}`
+        ? getExplorerTxUrl(credential.blockchain_hash)
         : null;
 
     return (
