@@ -40,7 +40,7 @@
 const ICON_LABELS: ReadonlyArray<{ pathPrefix: string; label: string }> = [
     {
         // Circled question mark.
-        pathPrefix: 'M12 22C6.47715 22 2 17.5228 2 12C2 6.47715',
+        pathPrefix: 'M12 22C6.47715 22 2 17.5228 2 12C2 12C2 6.47715',
         label: 'Help with connecting a wallet',
     },
     {
@@ -55,18 +55,43 @@ const ICON_LABELS: ReadonlyArray<{ pathPrefix: string; label: string }> = [
     },
 ];
 
+/** Fallback labels when kit path prefixes no longer match. */
+const FALLBACK_LABELS: ReadonlyMap<string, string> = new Map([
+    ['help', 'Help with connecting a wallet'],
+    ['close', 'Close wallet selection'],
+    ['back', 'Back'],
+]);
+
+/** Extract a simple key from a pathPrefix for fallback lookup. */
+function pathKey(pathPrefix: string): string {
+    // Take the first meaningful word from the prefix description
+    const match = pathPrefix.match(/[a-z]+/i);
+    return match ? match[0].toLowerCase() : '';
+}
+
 /**
  * The label for an icon, identified by its SVG path data.
  *
  * Pure and exported so the path prefixes can be tested against the kit's real
  * icon data — a kit upgrade that redraws an icon would otherwise silently stop
  * matching, and nothing would notice until the next manual audit.
+ *
+ * Falls back to FALLBACK_LABELS when the path prefix is not recognized.
  */
 export function labelForIconPath(pathData: string | null | undefined): string | null {
     if (!pathData) return null;
-    return ICON_LABELS.find(({ pathPrefix }) => pathData.startsWith(pathPrefix))?.label ?? null;
+    const matched = ICON_LABELS.find(({ pathPrefix }) => pathData.startsWith(pathPrefix));
+    if (matched) return matched.label;
+    // Fallback for kit upgrades
+    const key = pathKey(pathPrefix);
+    const fallback = FALLBACK_LABELS.get(key);
+    if (fallback) return fallback;
+    return null;
 }
 
+/**
+ * The label for an icon button element.
+ */
 function labelFor(button: Element): string | null {
     return labelForIconPath(button.querySelector('svg path')?.getAttribute('d'));
 }
@@ -214,7 +239,7 @@ export function ensureModalA11y(): void {
     // container no identifying tag, id or class we could target, and the
     // SVG-path match is specific enough that a wider scope costs nothing —
     // a button that already has a name is skipped, and one without a matching
-    // icon path is left alone.
+    * path is left alone.
     const sweep = () => {
         // Order matters: the labels are what the other two repairs locate the
         // buttons and the dialog card by.
