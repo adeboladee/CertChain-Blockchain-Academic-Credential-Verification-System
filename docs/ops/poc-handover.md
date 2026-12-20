@@ -96,6 +96,15 @@ After completing the handover:
 
 The audit log is append-only and cannot be modified via the dashboard UI.
 
+### Adding an audited action
+
+When an API route introduces an `admin_audit_logs.action`, add it to a new
+Supabase migration's `admin_audit_logs_action_check` constraint, add it to
+`supabase/tests/admin_audit_logs_actions.sql` and the matching list in
+`tests/sqlMigrations.test.ts`, then regenerate `supabase/schema.sql` with
+`npm run db:schema`. The SQL fixture inserts every supported action in a
+transaction and rolls back; run it against a database after applying migrations.
+
 ---
 
 ## Emergency Handover

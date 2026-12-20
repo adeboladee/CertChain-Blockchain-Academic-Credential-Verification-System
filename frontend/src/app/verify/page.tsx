@@ -10,6 +10,7 @@ import { VerificationReport } from '@/components/verify/VerificationReport';
 import { VerificationVerdict } from '@/components/verify/VerificationVerdict';
 import { VerifyEntry } from '@/components/verify/VerifyEntry';
 import { Button } from '@/components/ui/button';
+import type { VerificationErrorCode } from '@/lib/verificationCodes';
 import { useCredentialVerification } from '@/hooks/useCredentialVerification';
 import Link from 'next/link';
 
@@ -18,9 +19,10 @@ import Link from 'next/link';
  * now". Verifiers act differently on each, so they are not collapsed into one
  * "verification failed" screen.
  */
-function isNotFound(error: string | null): boolean {
-    if (!error) return true;
-    return /not found|invalid/i.test(error);
+function isNotFoundCode(code: VerificationErrorCode | null): boolean {
+    return code === 'TOKEN_REQUIRED' ||
+        code === 'INVALID_TOKEN' ||
+        code === 'CREDENTIAL_NOT_FOUND';
 }
 
 function VerifyContent() {
@@ -30,6 +32,7 @@ function VerifyContent() {
         loading,
         credential,
         error,
+        errorCode,
         integrityStatus,
         verificationDetail,
         manualToken,
@@ -100,7 +103,7 @@ function VerifyContent() {
             <VerificationPageShell lede={`Token ID ${tokenId ?? '—'}`}>
                 <div className="space-y-4">
                     <VerificationVerdict
-                        kind={isNotFound(error) ? 'not-found' : 'unavailable'}
+                        kind={isNotFoundCode(errorCode) ? 'not-found' : 'unavailable'}
                         line={error ?? undefined}
                     />
                     <div className="flex flex-wrap gap-3">

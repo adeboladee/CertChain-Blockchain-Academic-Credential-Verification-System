@@ -52,11 +52,20 @@ export function VerificationReport({
 }) {
     const revoked = credential.revoked;
     const revocationSource = detail?.revocationSource ?? credential.revocation_source ?? null;
+    const reasonCode =
+        detail?.reasonCode ??
+        (revoked ? 'REVOKED' : detail?.verified === false ? 'MISMATCH' : 'VERIFIED');
+    const verdictKind =
+        reasonCode === 'REVOKED'
+            ? 'revoked'
+            : reasonCode === 'MISMATCH'
+              ? 'mismatch'
+              : 'verified';
 
     return (
         <div className="space-y-4">
             <VerificationVerdict
-                kind={revoked ? 'revoked' : 'verified'}
+                kind={verdictKind}
                 line={revoked ? revocationLine(revocationSource, credential.revoked_at) : undefined}
             />
 

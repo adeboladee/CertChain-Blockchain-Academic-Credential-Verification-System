@@ -7,6 +7,11 @@ function read(...segments: string[]) {
 }
 
 const retention = read('supabase', 'migrations', '20260805000000_retention_enforcement.sql');
+const retentionConcurrency = read(
+    'supabase',
+    'migrations',
+    '20261219000000_retention_single_scheduler_lock.sql',
+);
 const gdpr = read('supabase', 'migrations', '20260801000000_gdpr_erasure.sql');
 const schema = read('supabase', 'schema.sql');
 const privacy = read('src', 'app', 'legal', 'privacy', 'page.tsx');
@@ -20,10 +25,17 @@ describe('retention enforcement migration', () => {
         expect(retention).toMatch(/status\s+TEXT[\s\S]*?'running', 'succeeded', 'failed'/);
     });
 
-    it('exposes one entry point that both schedulers call', () => {
+    it('exposes one entry point for scheduled retention runs', () => {
         expect(retention).toContain('CREATE OR REPLACE FUNCTION public.run_retention_purge()');
         expect(retention).toContain('v_logs     := public.purge_old_verification_logs();');
         expect(retention).toContain('v_messages := public.purge_old_contact_messages();');
+    });
+
+    it('uses a non-blocking lock and leaves Vercel as the only scheduled runner', () => {
+        expect(retentionConcurrency).toContain('pg_try_advisory_xact_lock(73154, 273)');
+        expect(retentionConcurrency).toContain("RAISE LOG 'Retention purge skipped");
+        expect(retentionConcurrency).toContain("cron.unschedule('acredia-retention-purge')");
+        expect(retentionConcurrency).not.toContain('cron.schedule(');
     });
 
     it('records a failed run instead of rolling it back', () => {

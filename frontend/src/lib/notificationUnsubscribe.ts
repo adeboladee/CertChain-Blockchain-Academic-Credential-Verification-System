@@ -54,6 +54,10 @@ export function verifyUnsubscribeToken(
 
     const expiresAtRaw = token.slice(0, separatorIndex);
     const providedSignature = token.slice(separatorIndex + 1);
+    if (!/^\d+$/.test(expiresAtRaw) || !/^[0-9a-f]{64}$/i.test(providedSignature)) {
+        return false;
+    }
+
     const expiresAt = Number(expiresAtRaw);
 
     if (!Number.isFinite(expiresAt) || expiresAt < now) {

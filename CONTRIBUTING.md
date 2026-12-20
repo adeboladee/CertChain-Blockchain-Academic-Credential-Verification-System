@@ -54,12 +54,35 @@ rustup target add wasm32-unknown-unknown
 cargo build --target wasm32-unknown-unknown --release
 ```
 
-Run the canonical Supabase scripts for a clean database:
+Run the canonical Supabase schema for a clean database:
 
 ```text
-frontend/sql/database_schema.sql
-frontend/sql/secure_rls_migration.sql
+frontend/supabase/schema.sql
 ```
+
+Apply it via the Supabase CLI:
+
+```powershell
+npm run db:schema
+# or
+supabase db push
+```
+
+## Test snapshots
+
+`contracts/test_snapshots/` holds committed snapshots captured by the Rust
+tests. CI runs `git diff --exit-code -- contracts/test_snapshots` after
+`cargo test`, so any local run that rewrites those files will fail the pull
+request until resolved.
+
+- If a snapshot changed because you intentionally changed event/state output,
+  review the diff carefully, include the updated files in the same commit, and
+  explain the behaviour change in the PR description.
+- If the change is unexpected, treat it as a regression: fix the contract or
+  test rather than committing the new snapshot.
+- Proptest runs deliberately disable snapshot capture; do not use them to
+  refresh baselines. Regenerate snapshots only with the deterministic unit
+  tests that own them.
 
 ## Production Safety
 
@@ -69,16 +92,29 @@ frontend/sql/secure_rls_migration.sql
 - Verify contract IDs on Stellar Expert before using them in production.
 - Use Stellar Public Network only after contract review, RLS review, and deployment verification.
 
-## Secret Scan Gate (Pre-Commit + CI)
+## Local Quality Hooks (Pre-Commit + CI)
 
-This repository uses `gitleaks` in CI and ships a local pre-commit hook config.
+The pre-commit hooks run gitleaks, Rust formatting, frontend ESLint/typechecking,
+Prettier checks, and a generated Supabase schema check. Install them once:
 
-Set up the local hook once:
-
-```powershell
-pip install pre-commit
+```bash
+python -m pip install pre-commit
 pre-commit install
 pre-commit run --all-files
+```
+
+The checks are scoped to relevant files. ESLint and Prettier skip the generated
+contract binding (`frontend/src/contracts/certchain.ts`) and `*.generated.*`
+files; Prettier also skips `frontend/supabase/schema.sql`. The schema hook checks
+that this generated schema matches the migrations instead. Typechecking runs
+for frontend JavaScript/TypeScript changes and includes imported generated
+bindings.
+
+To skip only these local quality checks for an exceptional commit, keep the
+secret scan enabled and run:
+
+```bash
+SKIP=rustfmt,frontend-eslint,frontend-typecheck,frontend-prettier,supabase-schema git commit
 ```
 
 If a secret is detected, rotate the affected key immediately and follow `SECRETS_ROTATION.md`.

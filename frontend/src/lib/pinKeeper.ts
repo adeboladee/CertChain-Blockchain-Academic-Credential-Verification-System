@@ -50,6 +50,8 @@ export interface PinUpdate {
     lastError: string | null;
 }
 
+export type CredentialRedundancy = 'healthy' | 'redundant' | 'degraded' | 'critical';
+
 export interface PinSweepSummary {
     checked: number;
     healthy: number;
@@ -58,6 +60,14 @@ export interface PinSweepSummary {
     erasedSkipped: number;
     /** Credentials where, after this sweep, zero providers report pinned — content is unretrievable. */
     criticalCredentialIds: string[];
+    /** Credentials where, after this sweep, exactly one provider reports pinned — one gateway failure away from unavailability. */
+    degradedCredentialIds: string[];
+    /** Credentials where, after this sweep, two or more providers report pinned. */
+    redundantCredentialIds: string[];
+    /** Per-credential redundancy classification after this sweep (erased credentials are omitted). */
+    redundancyByCredential: Record<string, CredentialRedundancy>;
+    /** Counts of credentials by redundancy classification (erased credentials are omitted). */
+    redundancyCounts: Record<CredentialRedundancy, number>;
     updates: PinUpdate[];
 }
 
@@ -240,6 +250,15 @@ export async function runPinKeeperSweepPure(
 
     const updates: PinUpdate[] = [];
     const criticalCredentialIds: string[] = [];
+    const degradedCredentialIds: string[] = [];
+    const redundantCredentialIds: string[] = [];
+    const redundancyByCredential: Record<string, CredentialRedundancy> = {};
+    const redundancyCounts: Record<CredentialRedundancy, number> = {
+        healthy: 0,
+        redundant: 0,
+        degraded: 0,
+        critical: 0,
+    };
     let erasedSkipped = 0;
 
     await Promise.all(
@@ -267,10 +286,24 @@ export async function runPinKeeperSweepPure(
                 return;
             }
 
-            const anyHealthy = rowUpdates.some((u) => u.status === 'pinned');
-            if (!anyHealthy) {
-                criticalCredentialIds.push(rowUpdates[0].credentialId);
+            const credentialId = rowUpdates[0].credentialId;
+            const pinnedProviders = new Set(rowUpdates.filter((u) => u.status === 'pinned').map((u) => u.provider));
+            const healthyPinCount = pinnedProviders.size;
+
+            let redundancy: CredentialRedundancy;
+            if (healthyPinCount === 0) {
+                redundancy = 'critical';
+                criticalCredentialIds.push(credentialId);
+            } else if (healthyPinCount === 1) {
+                redundancy = 'degraded';
+                degradedCredentialIds.push(credentialId);
+            } else {
+                redundancy = 'redundant';
+                redundantCredentialIds.push(credentialId);
             }
+
+            redundancyByCredential[credentialId] = redundancy;
+            redundancyCounts[redundancy] += 1;
         }),
     );
 
@@ -288,12 +321,23 @@ export async function runPinKeeperSweepPure(
         );
     }
 
+    if (degradedCredentialIds.length > 0) {
+        captureException(
+            new Error(
+                `${degradedCredentialIds.length} credential(s) have degraded IPFS pin redundancy (single provider) after sweep`,
+            ),
+            { context: 'pinKeeper.sweep.degraded', degradedCredentialIds },
+        );
+    }
+
     recordMetric('pin_keeper.sweep', updates.length, {
         healthy,
         repaired,
         stillFailing,
         erasedSkipped,
         critical: criticalCredentialIds.length,
+        degraded: degradedCredentialIds.length,
+        redundant: redundantCredentialIds.length,
     });
 
     return {
@@ -303,6 +347,10 @@ export async function runPinKeeperSweepPure(
         stillFailing,
         erasedSkipped,
         criticalCredentialIds,
+        degradedCredentialIds,
+        redundantCredentialIds,
+        redundancyByCredential,
+        redundancyCounts,
         updates,
     };
 }
@@ -311,6 +359,12 @@ export async function runPinKeeperSweepPure(
 
 const DEFAULT_BATCH_SIZE = 25;
 const STALE_PINNED_RECHECK_HOURS = 24;
+/**
+ * Minimum gap between re-attempts of an unresolved (pending/failed/not_configured)
+ * row. Without this, a permanently failing row is re-selected on every pass and
+ * keeps consuming provider API quota and batch slots that healthy rows need.
+ */
+const UNRESOLVED_RETRY_COOLDOWN_MINUTES = 60;
 
 interface CredentialPinRow {
     id: string;
@@ -350,12 +404,19 @@ function toCandidate(row: CredentialPinRow): PinCandidate {
  */
 export async function runPinKeeperSweep(
     supabase: SupabaseClient,
-    options: { batchSize?: number; staleAfterHours?: number; deps?: PinKeeperDeps } = {},
+    options: {
+        batchSize?: number;
+        staleAfterHours?: number;
+        retryCooldownMinutes?: number;
+        deps?: PinKeeperDeps;
+    } = {},
 ): Promise<PinSweepSummary> {
     const batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
     const staleAfterHours = options.staleAfterHours ?? STALE_PINNED_RECHECK_HOURS;
+    const retryCooldownMinutes = options.retryCooldownMinutes ?? UNRESOLVED_RETRY_COOLDOWN_MINUTES;
     const deps = options.deps ?? defaultPinKeeperDeps;
     const staleCutoffIso = new Date(deps.now().getTime() - staleAfterHours * 60 * 60 * 1000).toISOString();
+    const retryCutoffIso = new Date(deps.now().getTime() - retryCooldownMinutes * 60 * 1000).toISOString();
 
     const [{ data: unresolvedRows, error: unresolvedError }, { data: staleRows, error: staleError }] =
         await Promise.all([
@@ -363,6 +424,7 @@ export async function runPinKeeperSweep(
                 .from('credential_pins')
                 .select('credential_id')
                 .not('status', 'in', '(pinned,erased)')
+                .or(`last_checked_at.is.null,last_checked_at.lt.${retryCutoffIso}`)
                 .limit(batchSize),
             supabase
                 .from('credential_pins')
@@ -372,12 +434,26 @@ export async function runPinKeeperSweep(
                 .limit(batchSize),
         ]);
 
+    const emptySummary = (): PinSweepSummary => ({
+        checked: 0,
+        healthy: 0,
+        repaired: 0,
+        stillFailing: 0,
+        erasedSkipped: 0,
+        criticalCredentialIds: [],
+        degradedCredentialIds: [],
+        redundantCredentialIds: [],
+        redundancyByCredential: {},
+        redundancyCounts: { healthy: 0, redundant: 0, degraded: 0, critical: 0 },
+        updates: [],
+    });
+
     if (unresolvedError || staleError) {
         const error = unresolvedError ?? staleError;
         captureException(new Error(`Failed to query due credential_pins: ${error?.message}`), {
             context: 'pinKeeper.fetchDueCredentialIds',
         });
-        return { checked: 0, healthy: 0, repaired: 0, stillFailing: 0, erasedSkipped: 0, criticalCredentialIds: [], updates: [] };
+        return emptySummary();
     }
 
     const dueCredentialIds = Array.from(
@@ -385,7 +461,7 @@ export async function runPinKeeperSweep(
     ).slice(0, batchSize);
 
     if (dueCredentialIds.length === 0) {
-        return { checked: 0, healthy: 0, repaired: 0, stillFailing: 0, erasedSkipped: 0, criticalCredentialIds: [], updates: [] };
+        return emptySummary();
     }
 
     const { data: rows, error: rowsError } = await supabase
@@ -397,7 +473,7 @@ export async function runPinKeeperSweep(
         captureException(new Error(`Failed to fetch credential_pins rows: ${rowsError.message}`), {
             context: 'pinKeeper.fetchCandidates',
         });
-        return { checked: 0, healthy: 0, repaired: 0, stillFailing: 0, erasedSkipped: 0, criticalCredentialIds: [], updates: [] };
+        return emptySummary();
     }
 
     const candidates = ((rows ?? []) as CredentialPinRow[]).map(toCandidate);

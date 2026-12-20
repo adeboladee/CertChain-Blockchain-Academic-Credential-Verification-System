@@ -22,6 +22,14 @@ const UNSUBSCRIBE_RATE_LIMIT = {
     prefix: 'unsubscribe',
 } as const;
 
+// Per-account quota on state-changing POSTs, keyed on the userId bound into
+// the verified token so the limit follows the account, not the source IP.
+const UNSUBSCRIBE_USER_RATE_LIMIT = {
+    windowSeconds: 3600,
+    maxRequests: 10,
+    prefix: 'unsubscribe-user',
+} as const;
+
 function settingsRedirect(request: NextRequest, query: string) {
     return NextResponse.redirect(new URL(`/dashboard/settings${query}`, request.url));
 }
@@ -95,25 +103,47 @@ export async function POST(request: NextRequest) {
             );
         }
 
+        const userRateLimitResponse = await enforceRateLimit(request, {
+            ...UNSUBSCRIBE_USER_RATE_LIMIT,
+            identifier: userId,
+        });
+        if (userRateLimitResponse) {
+            return userRateLimitResponse;
+        }
+
         const supabase = getServiceRoleClient();
 
-        const { data: profile } = await supabase
+        const { data: profile, error: profileError } = await supabase
             .from('profiles')
             .select('notification_preferences')
             .eq('id', userId)
             .single();
 
-        if (profile) {
-            const prefs =
-                (profile.notification_preferences as Record<string, boolean> | null) ?? {};
-            prefs.email_issued = false;
-            prefs.email_revoked = false;
-            prefs.email_verified = false;
+        if (profileError || !profile) {
+            structuredLog('ERROR', 'Failed to load profile for unsubscribe', 'system', {
+                userId,
+                error: profileError ? String(profileError.message ?? profileError) : 'Profile not found',
+            });
+            return settingsRedirect(request, '?error=true');
+        }
 
-            await supabase
-                .from('profiles')
-                .update({ notification_preferences: prefs })
-                .eq('id', userId);
+        const prefs =
+            (profile.notification_preferences as Record<string, boolean> | null) ?? {};
+        prefs.email_issued = false;
+        prefs.email_revoked = false;
+        prefs.email_verified = false;
+
+        const { error: updateError } = await supabase
+            .from('profiles')
+            .update({ notification_preferences: prefs })
+            .eq('id', userId);
+
+        if (updateError) {
+            structuredLog('ERROR', 'Failed to persist unsubscribe preference', 'system', {
+                userId,
+                error: String(updateError.message ?? updateError),
+            });
+            return settingsRedirect(request, '?error=true');
         }
 
         structuredLog('INFO', 'User unsubscribed from notification emails', 'system', { userId });

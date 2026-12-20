@@ -16,6 +16,7 @@ import {
 } from '@/lib/verificationAudit';
 import { captureException, recordMetric } from '@/lib/debug';
 import { hashApiKey } from '@/lib/apiKey';
+import type { VerificationErrorCode } from '@/lib/verificationCodes';
 import {
     getCachedImmutableData,
     setCachedImmutableData,
@@ -36,6 +37,49 @@ export interface IntegrityResult {
 export const dynamic = 'force-dynamic';
 
 const MAX_TOKEN_LENGTH = 128;
+
+// Issue #87 — allow the embeddable widget (and any partner integration) to call
+// this endpoint from a third-party origin. The response is already a public
+// verification payload (no secrets, no cookies), so an open CORS policy is the
+// correct posture; a wildcard means the browser will neither send cookies nor
+// expose this response to a credentialed request, which is what we want.
+const CORS_HEADERS = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Allow-Headers': 'content-type, x-api-key, authorization',
+    'Access-Control-Max-Age': '86400',
+    'Vary': 'Origin',
+} as const;
+
+export async function OPTIONS() {
+    return new NextResponse(null, { status: 204, headers: CORS_HEADERS });
+}
+
+function withCors(response: NextResponse): NextResponse {
+    for (const [key, value] of Object.entries(CORS_HEADERS)) {
+        response.headers.set(key, value);
+    }
+    return response;
+}
+
+// Error, mismatch and unavailable states are never cached by CDNs or browsers:
+// a transient failure must not be replayed to later verifiers. Only verified
+// results are cacheable (see the success path below).
+const NO_STORE = 'no-store';
+
+function verificationErrorResponse(
+    code: VerificationErrorCode,
+    error: string,
+    status: number,
+    headers?: HeadersInit,
+): NextResponse {
+    const response = withCors(NextResponse.json(
+        { success: false, code, error },
+        { status, headers },
+    ));
+    response.headers.set('Cache-Control', NO_STORE);
+    return response;
+}
 
 const VERIFY_RATE_LIMIT = {
     windowSeconds: 60,
@@ -189,10 +233,7 @@ export async function GET(
         token = rawToken?.trim() || null;
 
         if (!token) {
-            return NextResponse.json(
-                { success: false, error: 'Token is required' },
-                { status: 400 },
-            );
+            return verificationErrorResponse('TOKEN_REQUIRED', 'Token is required', 400);
         }
 
         try {
@@ -202,9 +243,10 @@ export async function GET(
         }
 
         if (!supabase) {
-            return NextResponse.json(
-                { success: false, error: 'Server configuration error' },
-                { status: 500 },
+            return verificationErrorResponse(
+                'SERVER_CONFIGURATION_ERROR',
+                'Server configuration error',
+                500,
             );
         }
 
@@ -224,16 +266,18 @@ export async function GET(
                 .maybeSingle();
 
             if (keyError) {
-                return NextResponse.json(
-                    { success: false, error: 'Database error validating API key' },
-                    { status: 500 }
+                return verificationErrorResponse(
+                    'API_KEY_VALIDATION_FAILED',
+                    'Database error validating API key',
+                    500,
                 );
             }
 
             if (!keyData || keyData.revoked) {
-                return NextResponse.json(
-                    { success: false, error: 'Invalid or revoked API key' },
-                    { status: 401 }
+                return verificationErrorResponse(
+                    'INVALID_API_KEY',
+                    'Invalid or revoked API key',
+                    401,
                 );
             }
             
@@ -250,9 +294,10 @@ export async function GET(
                 errorCategory: 'rate_limiter_unconfigured',
                 apiKeyContext,
             });
-            return NextResponse.json(
-                { success: false, error: 'Server configuration error' },
-                { status: 500 },
+            return verificationErrorResponse(
+                'SERVER_CONFIGURATION_ERROR',
+                'Server configuration error',
+                500,
             );
         }
 
@@ -264,7 +309,14 @@ export async function GET(
         );
 
         if (rateLimitResponse) {
-            return rateLimitResponse;
+            // Issue #87 — rate-limit responses are returned to third-party
+            // origins by the embeddable widget, so they must carry CORS too.
+            return verificationErrorResponse(
+                'RATE_LIMITED',
+                'Too many requests',
+                rateLimitResponse.status,
+                rateLimitResponse.headers,
+            );
         }
 
         if (token.length > MAX_TOKEN_LENGTH) {
@@ -272,10 +324,7 @@ export async function GET(
                 errorCategory: 'token_too_long',
             });
 
-            return NextResponse.json(
-                { success: false, error: 'Invalid token' },
-                { status: 400 },
-            );
+            return verificationErrorResponse('INVALID_TOKEN', 'Invalid token', 400);
         }
 
         const { data, error } = await supabase
@@ -309,9 +358,10 @@ export async function GET(
                 apiKeyContext,
             });
 
-            return NextResponse.json(
-                { success: false, error: 'Failed to query credential' },
-                { status: 500 },
+            return verificationErrorResponse(
+                'CREDENTIAL_QUERY_FAILED',
+                'Failed to query credential',
+                500,
             );
         }
 
@@ -341,9 +391,10 @@ export async function GET(
         if (!data && !onChain) {
             await logVerificationAttempt(supabase, request, token, 'not_found', 404, { apiKeyContext });
 
-            return NextResponse.json(
-                { success: false, error: 'Credential not found' },
-                { status: 404 },
+            return verificationErrorResponse(
+                'CREDENTIAL_NOT_FOUND',
+                'Credential not found',
+                404,
             );
         }
 
@@ -486,14 +537,18 @@ export async function GET(
 
         const credentialData = credentialRecord.metadata?.credentialData ?? {};
 
-        // HTTP Cache-Control: CDN/browsers may cache this public response for the
-        // same duration as the revocation TTL — ensuring a revocation event
+        // HTTP Cache-Control: only a VERIFIED result may be cached by CDNs/browsers,
+        // for the same duration as the revocation TTL — ensuring a revocation event
         // propagates to all cached copies within the documented window.
         // stale-while-revalidate lets CDNs serve the old response while they
         // refresh it in the background, preventing latency spikes on expiry.
-        const cacheControl = `public, s-maxage=${RESPONSE_CACHE_MAX_AGE_SECONDS}, stale-while-revalidate=30`;
+        // Revoked, mismatched or otherwise unverified 200s are trust-sensitive
+        // and must not be stored by intermediaries.
+        const cacheControl = verified
+            ? `public, s-maxage=${RESPONSE_CACHE_MAX_AGE_SECONDS}, stale-while-revalidate=30`
+            : NO_STORE;
 
-        return NextResponse.json(
+        return withCors(NextResponse.json(
             {
                 success: true,
                 credential: {
@@ -519,6 +574,7 @@ export async function GET(
                 },
                 verification: {
                     verified,
+                    reasonCode: verified ? 'VERIFIED' : revoked ? 'REVOKED' : 'MISMATCH',
                     revoked,
                     revocationSource,
                     onChainMatch,
@@ -535,7 +591,7 @@ export async function GET(
             {
                 headers: { 'Cache-Control': cacheControl },
             },
-        );
+        ));
     } catch (err: unknown) {
         if (err instanceof ContractConfigurationError) {
             captureException(err, { requestId, context: 'GET /api/verify/[token]' });
@@ -545,9 +601,10 @@ export async function GET(
                 apiKeyContext,
             });
 
-            return NextResponse.json(
-                { success: false, error: 'Server configuration error' },
-                { status: 500 },
+            return verificationErrorResponse(
+                'SERVER_CONFIGURATION_ERROR',
+                'Server configuration error',
+                500,
             );
         }
 
@@ -559,9 +616,10 @@ export async function GET(
                 apiKeyContext,
             });
 
-            return NextResponse.json(
-                { success: false, error: 'Blockchain verification unavailable' },
-                { status: 503 },
+            return verificationErrorResponse(
+                'BLOCKCHAIN_UNAVAILABLE',
+                'Blockchain verification unavailable',
+                503,
             );
         }
 
@@ -572,9 +630,6 @@ export async function GET(
         });
         captureException(err, { requestId, context: 'GET /api/verify/[token]' });
 
-        return NextResponse.json(
-            { success: false, error: 'Internal server error' },
-            { status: 500 },
-        );
+        return verificationErrorResponse('INTERNAL_ERROR', 'Internal server error', 500);
     }
 }

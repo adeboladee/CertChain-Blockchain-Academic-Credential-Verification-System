@@ -1,24 +1,58 @@
--- Seed data for local development
-
--- 1. Create a dummy institution user in auth.users (if using Supabase Auth locally)
--- Note: Supabase local auth can be complex to mock purely in SQL without pgjwt, 
--- but we can insert the public profile records for testing reads.
-
-INSERT INTO public.profiles (id, email, full_name, avatar_url)
-VALUES 
-    ('00000000-0000-0000-0000-000000000001', 'admin@acredia.io', 'Acredia Admin', NULL),
-    ('00000000-0000-0000-0000-000000000002', 'tech@university.edu', 'Tech University', NULL),
-    ('00000000-0000-0000-0000-000000000003', 'student@example.com', 'Alice Student', NULL)
+-- Seed data for local development. These confirmed users are local-only;
+-- Supabase's auth trigger creates their required profile rows.
+INSERT INTO auth.users (
+    id, instance_id, aud, role, email, encrypted_password, email_confirmed_at,
+    raw_app_meta_data, raw_user_meta_data, created_at, updated_at
+)
+VALUES
+    ('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000000',
+     'authenticated', 'authenticated', 'admin@acredia.io', '', NOW(),
+     '{"provider":"email","providers":["email"]}', '{"name":"Acredia Admin","role":"student"}', NOW(), NOW()),
+    ('00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000000',
+     'authenticated', 'authenticated', 'tech@university.edu', '', NOW(),
+     '{"provider":"email","providers":["email"]}', '{"name":"Tech University","role":"institution"}', NOW(), NOW()),
+    ('00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000000',
+     'authenticated', 'authenticated', 'student@example.com', '', NOW(),
+     '{"provider":"email","providers":["email"]}', '{"name":"Alice Student","role":"student"}', NOW(), NOW())
 ON CONFLICT (id) DO NOTHING;
 
-INSERT INTO public.institutions (id, auth_user_id, name, wallet_address, verified, status, settings)
+UPDATE public.profiles
+SET role = 'admin', full_name = 'Acredia Admin'
+WHERE id = '00000000-0000-0000-0000-000000000001';
+
+INSERT INTO public.institutions (id, auth_user_id, name, email, wallet_address, verified, status)
 VALUES
-    ('inst_001', '00000000-0000-0000-0000-000000000002', 'Tech University', 'GBLX6X...DUMMY', true, 'verified', '{"theme": "dark"}')
+    ('10000000-0000-0000-0000-000000000001',
+     '00000000-0000-0000-0000-000000000002',
+     'Tech University',
+     'tech@university.edu',
+     'GD4CT6FQBUTCG7A3X3QAYXZSZLLJYPMKJNIBD7UCTLKV7MX4XK66OIHU',
+     true,
+     'verified')
 ON CONFLICT (id) DO NOTHING;
 
-INSERT INTO public.students (id, auth_user_id, wallet_address, email)
+INSERT INTO public.institution_users (institution_id, auth_user_id, role, status, is_active)
+VALUES (
+    '10000000-0000-0000-0000-000000000001',
+    '00000000-0000-0000-0000-000000000002',
+    'owner',
+    'active',
+    true
+)
+ON CONFLICT (institution_id, auth_user_id) DO NOTHING;
+
+INSERT INTO public.students (
+    id, auth_user_id, name, email, wallet_address, institution_id, status, provisioning_origin
+)
 VALUES
-    ('stu_001', '00000000-0000-0000-0000-000000000003', 'GDQW2...DUMMY', 'student@example.com')
+    ('20000000-0000-0000-0000-000000000001',
+     '00000000-0000-0000-0000-000000000003',
+     'Alice Student',
+     'student@example.com',
+     'GBSVJNVIAGQEAK3WAAVGXSMT7BMLI4SHAJWKKMRCMJIYG7XESR4ANDZD',
+     '10000000-0000-0000-0000-000000000001',
+     'active',
+     'institution')
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO public.credentials (
@@ -33,10 +67,10 @@ INSERT INTO public.credentials (
     revoked
 ) VALUES (
     '1',
-    'stu_001',
-    'GDQW2...DUMMY',
-    'inst_001',
-    'GBLX6X...DUMMY',
+    '20000000-0000-0000-0000-000000000001',
+    'GBSVJNVIAGQEAK3WAAVGXSMT7BMLI4SHAJWKKMRCMJIYG7XESR4ANDZD',
+    '10000000-0000-0000-0000-000000000001',
+    'GD4CT6FQBUTCG7A3X3QAYXZSZLLJYPMKJNIBD7UCTLKV7MX4XK66OIHU',
     'QmDummyHash12345',
     'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
     '{"degree": "Bachelor of Science", "major": "Computer Science"}',
@@ -51,8 +85,8 @@ INSERT INTO public.api_keys (
     key_hash,
     revoked
 ) VALUES (
-    'key_001',
-    'inst_001',
+    '30000000-0000-0000-0000-000000000001',
+    '10000000-0000-0000-0000-000000000001',
     'Demo API Key',
     'sk_acredia_demo...',
     'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', -- dummy hash

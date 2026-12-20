@@ -11,7 +11,7 @@ type Issuer = {
     name: string;
     wallet_address: string | null;
     authorization_tx_hash: string | null;
-    verified_at: string;
+    created_at: string;
 };
 
 function IssuerCard({ issuer }: { issuer: Issuer }) {
@@ -23,7 +23,7 @@ function IssuerCard({ issuer }: { issuer: Issuer }) {
     const shortTx = issuer.authorization_tx_hash
         ? `${issuer.authorization_tx_hash.slice(0, 10)}…`
         : null;
-    const verifiedDate = new Date(issuer.verified_at).toLocaleDateString('en-GB', {
+    const registeredDate = new Date(issuer.created_at).toLocaleDateString('en-GB', {
         day: 'numeric',
         month: 'short',
         year: 'numeric',
@@ -44,7 +44,7 @@ function IssuerCard({ issuer }: { issuer: Issuer }) {
                         </span>
                     </div>
                     <p className="mt-0.5 text-xs text-muted-foreground">
-                        Verified on {verifiedDate}
+                        Registered on {registeredDate}
                     </p>
                 </div>
             </div>

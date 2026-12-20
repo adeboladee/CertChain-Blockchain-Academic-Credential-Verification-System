@@ -73,11 +73,13 @@ export async function enqueueJob(
 export async function pollAndProcessJob(
     client: SupabaseClient,
     workerId: string,
+    queueName: string,
     handlers: Record<string, JobHandler>
 ): Promise<{ processed: boolean; job?: Job; error?: string }> {
     // 1. Fetch next job and mark status as processing using Skip Locked via next_job RPC function
     const { data: jobData, error: lockError } = await client.rpc('next_job', {
-        p_worker_id: workerId,
+        queue_name: queueName,
+        worker_id: workerId,
     });
 
     if (lockError) {
@@ -98,9 +100,14 @@ export async function pollAndProcessJob(
                 status: 'failed',
                 error_log: errorMsg,
                 updated_at: new Date().toISOString(),
+                locked_at: null,
+                locked_by: null,
             })
             .eq('id', job.id);
-        return { processed: true, job: { ...job, status: 'failed', error_log: errorMsg } };
+        return {
+            processed: true,
+            job: { ...job, status: 'failed', error_log: errorMsg, locked_at: null, locked_by: null },
+        };
     }
 
     try {
@@ -112,6 +119,8 @@ export async function pollAndProcessJob(
             .update({
                 status: 'completed',
                 updated_at: new Date().toISOString(),
+                locked_at: null,
+                locked_by: null,
             })
             .eq('id', job.id)
             .select()
@@ -129,6 +138,8 @@ export async function pollAndProcessJob(
                 status: failed ? 'failed' : 'pending',
                 error_log: errorStack,
                 updated_at: new Date().toISOString(),
+                locked_at: null,
+                locked_by: null,
             })
             .eq('id', job.id)
             .select()

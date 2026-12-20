@@ -12,6 +12,14 @@ const ACCOUNT_ERASE_RATE_LIMIT = {
     prefix: 'account-erase',
 } as const;
 
+// Per-account quota, applied after authentication so one account cannot
+// repeatedly trigger erasure work by rotating source IPs.
+const ACCOUNT_ERASE_USER_RATE_LIMIT = {
+    windowSeconds: 3600,
+    maxRequests: 3,
+    prefix: 'account-erase-user',
+} as const;
+
 type ServiceClient = ReturnType<typeof getServiceRoleClient>;
 
 /**
@@ -107,6 +115,15 @@ export async function POST(request: NextRequest) {
         }
 
         const { userId } = authCheck;
+
+        const userRateLimitResponse = await enforceRateLimit(request, {
+            ...ACCOUNT_ERASE_USER_RATE_LIMIT,
+            identifier: userId,
+        });
+        if (userRateLimitResponse) {
+            return userRateLimitResponse;
+        }
+
         const serviceClient = getServiceRoleClient();
 
         // 2. Create an erasure request record.
@@ -183,16 +200,77 @@ export async function POST(request: NextRequest) {
         // Issue #232: explicitly unlink the auth_user_id from business records
         // before deleting the auth user, ensuring no cascade can possibly occur
         // even if foreign keys are mis-configured.
-        await Promise.all([
-            serviceClient
-                .from('institutions')
-                .update({ auth_user_id: null, status: 'suspended' })
-                .eq('auth_user_id', userId),
-            serviceClient
-                .from('students')
-                .update({ auth_user_id: null })
-                .eq('auth_user_id', userId),
-        ]);
+        //
+        // Issue #311: unlink failures must abort erasure. Proceeding to delete
+        // the auth user while business records still reference it would weaken
+        // the data-removal guarantee, so we inspect every result and stop here
+        // with a retryable error if any unlink failed.
+        const unlinkTargets = [
+            {
+                table: 'institutions',
+                run: () =>
+                    serviceClient
+                        .from('institutions')
+                        .update({ auth_user_id: null, status: 'suspended' })
+                        .eq('auth_user_id', userId),
+            },
+            {
+                table: 'students',
+                run: () =>
+                    serviceClient
+                        .from('students')
+                        .update({ auth_user_id: null })
+                        .eq('auth_user_id', userId),
+            },
+        ] as const;
+
+        const unlinkResults = await Promise.allSettled(unlinkTargets.map((t) => t.run()));
+
+        const unlinkFailures: Array<{ table: string; message: string }> = [];
+        unlinkResults.forEach((result, idx) => {
+            const table = unlinkTargets[idx].table;
+            if (result.status === 'rejected') {
+                const message =
+                    result.reason instanceof Error
+                        ? result.reason.message
+                        : String(result.reason);
+                unlinkFailures.push({ table, message });
+                captureException(
+                    new Error(`Unlink failed for ${table}: ${message}`),
+                    { requestId, context: 'POST /api/account/erase - unlink auth_user_id' },
+                );
+                return;
+            }
+            const { error: unlinkError } = result.value as { error?: { message?: string } | null };
+            if (unlinkError) {
+                const message = unlinkError.message ?? 'unknown error';
+                unlinkFailures.push({ table, message });
+                captureException(
+                    new Error(`Unlink failed for ${table}: ${message}`),
+                    { requestId, context: 'POST /api/account/erase - unlink auth_user_id' },
+                );
+            }
+        });
+
+        if (unlinkFailures.length > 0) {
+            const failureReason = `Unlink failed: ${unlinkFailures
+                .map((f) => `${f.table}: ${f.message}`)
+                .join('; ')}`;
+
+            await serviceClient
+                .from('erasure_requests')
+                .update({ status: 'failed', failure_reason: failureReason })
+                .eq('id', erasureRequestId);
+
+            return NextResponse.json(
+                {
+                    success: false,
+                    error: 'Could not unlink account from business records. Please retry.',
+                    retryable: true,
+                },
+                { status: 503, headers: { 'Retry-After': '60' } },
+            );
+        }
 
         // `institution_users.auth_user_id` is ON DELETE CASCADE, so deleting the
         // auth user below silently removes every membership row. That is safe
@@ -217,6 +295,15 @@ export async function POST(request: NextRequest) {
             );
             // Don't return an error to the user — their data is already gone.
         }
+
+        // Mark the erasure request completed now that all deletion steps have run.
+        // We do this after auth deletion (even if that step soft-failed) because
+        // the PII scrub in step 4 is the legally significant action; auth cleanup
+        // is a best-effort housekeeping step.
+        await serviceClient
+            .from('erasure_requests')
+            .update({ status: 'completed', completed_at: new Date().toISOString() })
+            .eq('id', erasureRequestId);
 
         return new NextResponse(null, { status: 204 });
     } catch (error: unknown) {

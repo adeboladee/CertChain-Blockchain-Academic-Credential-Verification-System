@@ -30,9 +30,11 @@ import {
 } from '@/components/ui/dialog';
 import { captureException } from '@/lib/debug';
 import { safeGetSession } from '@/lib/supabase';
+import { validateCsvFile } from '@/lib/batchCredentialImport';
+import { getStatusChangeConfirmation } from '@/lib/studentRosterStatus';
 import {
     downloadStudentCsvTemplate,
-    parseStudentCsv,
+    safeParseStudentCsv,
     validateStudentRows,
     type CsvStudentRow,
 } from '@/lib/studentRosterImport';
@@ -84,7 +86,8 @@ function StatusBadge({ student }: { student: Student }) {
             ? { label: 'Deactivated', className: 'bg-destructive/12 text-destructive border-destructive/25' }
             : student.status === 'active'
               ? { label: 'Active', className: 'bg-success/12 text-success border-success/25' }
-              : { label: 'Invited', className: 'bg-info/12 text-info border-info/25' };
+              : // A /12 info tint gives 4.44:1 behind text-info (WCAG AA needs 4.5:1).
+                { label: 'Invited', className: 'bg-info/8 text-info border-info/25' };
 
     return (
         <span
@@ -108,6 +111,10 @@ export function StudentRoster() {
     const [form, setForm] = useState(EMPTY_FORM);
     const [submitting, setSubmitting] = useState(false);
     const [formError, setFormError] = useState('');
+
+    // Deactivation is destructive: keep the student in state until confirmed.
+    const [statusTarget, setStatusTarget] = useState<Student | null>(null);
+    const [statusUpdating, setStatusUpdating] = useState(false);
 
     const [importOpen, setImportOpen] = useState(false);
     const [importRows, setImportRows] = useState<CsvStudentRow[]>([]);
@@ -196,13 +203,36 @@ export function StudentRoster() {
     };
 
     const handleFile = async (file: File) => {
-        const text = await file.text();
-        const { rows, parseErrors } = parseStudentCsv(text);
+        const fileError = validateCsvFile(file);
+        if (fileError) {
+            setImportErrors([fileError]);
+            setImportRows([]);
+            setRowErrors([]);
+            setImportReport(null);
+            return;
+        }
 
-        setImportErrors(parseErrors);
-        setImportRows(rows);
-        setRowErrors(validateStudentRows(rows));
-        setImportReport(null);
+        try {
+            const text = await file.text();
+            const { rows, parseErrors, fatalError } = safeParseStudentCsv(text);
+
+            setImportErrors(parseErrors);
+            setImportRows(rows);
+            setRowErrors(validateStudentRows(rows));
+            setImportReport(null);
+            if (fatalError) {
+                toast.error('That CSV could not be read. Check the file or download the template.');
+            }
+        } catch (err) {
+            // A File read can fail independently of parsing (permissions,
+            // removed file, etc.). Never leave the dialog stuck in a broken state.
+            captureException(err, { context: 'StudentRoster_handleFile' });
+            setImportErrors(['That CSV could not be read. Try choosing the file again.']);
+            setImportRows([]);
+            setRowErrors([]);
+            setImportReport(null);
+            toast.error('That CSV could not be read. Try choosing the file again.');
+        }
     };
 
     const handleImport = async () => {
@@ -268,8 +298,9 @@ export function StudentRoster() {
         }
     };
 
-    const handleToggleStatus = async (student: Student) => {
+    const confirmStatusChange = async (student: Student) => {
         const deactivating = student.status !== 'deactivated';
+        setStatusUpdating(true);
 
         try {
             await institutionFetch(`/api/institution/students/${student.id}`, {
@@ -285,6 +316,9 @@ export function StudentRoster() {
             load(true);
         } catch (err) {
             toast.error(err instanceof Error ? err.message : 'Failed to update student');
+        } finally {
+            setStatusUpdating(false);
+            setStatusTarget(null);
         }
     };
 
@@ -436,7 +470,7 @@ export function StudentRoster() {
                                                 <Button
                                                     variant="ghost"
                                                     size="sm"
-                                                    onClick={() => handleToggleStatus(student)}
+                                                    onClick={() => setStatusTarget(student)}
                                                     aria-label={
                                                         student.status === 'deactivated'
                                                             ? `Reactivate ${student.name}`
@@ -771,4 +805,54 @@ export function StudentRoster() {
             </Dialog>
         </div>
     );
+
+            {/* Confirm status change — issue #302 */}
+            <Dialog
+                open={Boolean(statusTarget)}
+                onOpenChange={(open) => {
+                    if (!open && !statusUpdating) setStatusTarget(null);
+                }}
+            >
+                <DialogContent className="sm:max-w-md">
+                    <DialogHeader>
+                        <DialogTitle>
+                            {statusTarget
+                                ? getStatusChangeConfirmation(
+                                      statusTarget.status !== 'deactivated',
+                                  ).title
+                                : ''}
+                        </DialogTitle>
+                        <DialogDescription>
+                            {statusTarget
+                                ? getStatusChangeConfirmation(
+                                      statusTarget.status !== 'deactivated',
+                                  ).description(statusTarget.name)
+                                : ''}
+                        </DialogDescription>
+                    </DialogHeader>
+                    <DialogFooter>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            disabled={statusUpdating}
+                            onClick={() => setStatusTarget(null)}
+                        >
+                            Cancel
+                        </Button>
+                        <Button
+                            type="button"
+                            variant={statusTarget?.status === 'deactivated' ? 'default' : 'destructive'}
+                            disabled={statusUpdating || !statusTarget}
+                            onClick={() => statusTarget && confirmStatusChange(statusTarget)}
+                        >
+                            {statusUpdating
+                                ? 'Working…'
+                                : statusTarget?.status === 'deactivated'
+                                  ? 'Reactivate student'
+                                  : 'Deactivate student'}
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
 }

@@ -121,8 +121,12 @@ Acredia is built on **Stellar Network**, a decentralized network focused on prov
 **♻️ Energy Efficient**
 
 - Minimal energy consumption
-- Uses consensus algorithm designed for efficiency
-- Supports sustainable applications
+**Hash version:** the current credential digest format is **v2**, identified by
+`sha256:canonical-json:v2`. Verifiers must recompute the digest using this version and
+compare it to the on-chain hash. Credentials issued under the earlier
+`sha256:canonical-json:v1` format are legacy; to verify one, use the v1 rules.
+See [docs/verifiable-credentials.md](docs/verifiable-credentials.md) for the exact
+canonicalization and verification steps.
 
 ### Network Details
 
@@ -265,8 +269,11 @@ This single contract replaces two separate EVM contracts (CredentialNFT + Creden
 | `is_revoked(token_id)` | Public | Check revocation status |
 | `total_credentials()` | Public | Get total credentials ever issued |
 | `bump_credential(token_id)` | Public | Permissionlessly extend a credential's TTL |
-| `get_credentials_by_student(student)` | Public | **New v2** — all token IDs issued to an address |
-| `get_credentials_by_issuer(issuer)` | Public | **New v2** — all token IDs issued by an address |
+| `get_credentials_by_student(student)` | Public | **New v2** — first page of token IDs issued to an address |
+| `get_credentials_by_issuer(issuer)` | Public | **New v2** — first page of token IDs issued by an address |
+| `get_credentials_by_student_page(student, cursor, limit)` | Public | Paginated history: up to 100 IDs from `cursor`, plus `next_cursor` |
+| `get_credentials_by_issuer_page(issuer, cursor, limit)` | Public | Paginated history: up to 100 IDs from `cursor`, plus `next_cursor` |
+| `count_credentials_by_student(student)` / `count_credentials_by_issuer(issuer)` | Public | Number of token IDs in an address's history |
 | `get_contract_info()` | Public | **New v2** — contract name and semver string |
 | `set_issuer_profile(issuer, name, uri)` | Authorized issuer | Publish issuer's on-chain identity |
 | `get_issuer_profile(issuer)` | Public | Resolve issuer address to identity |
@@ -557,7 +564,7 @@ sequenceDiagram
 
 #### For Students (Viewing Credentials)
 
-1. **Login**: Authenticate with email or wallet
+1. **Login**: Sign in with email and password; optionally connect a Stellar wallet to claim credentials or sign transactions (wallet-signature login via SEP-0010 is a planned roadmap item — see [issue #48](../../issues/48))
 2. **Dashboard**: View all issued credentials from Stellar
 3. **Details**: Click credential to see complete information stored on Stellar blockchain
 4. **Share**: Generate QR code or verification link
@@ -592,6 +599,11 @@ npm run dev
 Then fill `frontend\.env.local`, run the Supabase SQL scripts listed below, and open [http://localhost:3000](http://localhost:3000).
 
 > **TL;DR**: Install prerequisites, clone the repo, run `npm ci` in `frontend`, copy `frontend/.env.local.example`, run the two Supabase SQL scripts, and start `npm run dev`. Deploy the contract only if you changed contract code or need a fresh contract ID.
+>
+> **Fully offline contract development:** run `docker compose up -d` for a
+> standalone Stellar network and follow
+> [docs/local-stellar-network.md](docs/local-stellar-network.md) with the
+> `frontend/.env.local.local.example` profile — no testnet faucet needed.
 
 ### Prerequisites
 
@@ -688,6 +700,11 @@ STELLAR_CONTRACT_ID=
 > **Production warning**: Keep `SUPABASE_SERVICE_ROLE_KEY`, `PINATA_JWT`, `VERIFICATION_LOG_HASH_SECRET`, and all Stellar secret keys server-only. Never put server secrets in `NEXT_PUBLIC_*` variables, browser code, screenshots, logs, or GitHub issues.
 
 ### Database Setup
+
+> **Local development without a hosted project:** see
+> [docs/local-supabase.md](docs/local-supabase.md) for `npx supabase start`,
+> applying migrations/seed data, local auth behaviour and the `.env.local`
+> endpoints. The steps below describe a hosted Supabase project.
 
 5. **Set Up Supabase Database**
 
@@ -1156,7 +1173,7 @@ Future metadata fields can be added to stored `metadata` or IPFS display metadat
 - **Student Control**: Students own their credential NFTs
 - **Selective Disclosure**: Share only what's necessary
 - **IPFS Storage**: Decentralized, censorship-resistant
-- **No PII on Blockchain**: Personal data only in IPFS/database
+- **Minimal On-Chain Footprint**: The blockchain stores only credential hashes, token IDs, issuer/student `did:stellar` addresses, and timestamps. Personal data (name, institution, grade details) is stored in IPFS and Supabase only — never as raw plaintext on-chain.
 
 ---
 
@@ -1165,11 +1182,13 @@ Future metadata fields can be added to stored `metadata` or IPFS display metadat
 Acredia follows modern web design principles:
 
 - **Responsive**: Works on desktop, tablet, and mobile
-- **Accessible**: WCAG 2.1 compliant components
+- **Accessible**: WCAG 2.1 Level AA verified on the surfaces listed in [the accessibility scope](frontend/tests/TEST_STRATEGY.md#scope-of-the-wcag-21-aa-claim)
 - **Consistent**: Unified design system with Tailwind CSS
 - **Intuitive**: Clear user flows and interactions
 - **Professional**: Gradient accents and modern aesthetics
 - **Fast**: Optimized with Next.js App Router
+
+**Accessibility claim scope.** Automated axe audits target WCAG 2.1 Level AA (A and AA rules) on the public pages (`/`, `/about`, `/auth/login`, `/contact`), the institution console (`/dashboard`, `/dashboard/issue`, `/dashboard/issued`), public verification (`/verify?token=1`, `/credentials/1`), the admin console including its wallet gate (`/admin`), and the wallet-selection modal at 360px and 320px. Known exception: `Escape` does not close the third-party Stellar Wallets Kit modal; the labelled close button works and axe reports no violations for the modal. Real wallet extensions and physical mobile devices are outside this claim. The automated audit runs in CI on every PR; a full manual re-audit is due quarterly and before major UI, verification-flow, or wallet-kit changes. Details: [TEST_STRATEGY.md](frontend/tests/TEST_STRATEGY.md#scope-of-the-wcag-21-aa-claim).
 
 ---
 
@@ -1332,7 +1351,7 @@ Deeper documentation lives under [`docs/`](docs/):
 - **[Multi-user institution decision (ADR 0003)](docs/decisions/0003-multiple-institution-users.md)** — architectural decision record on multiple users per institution for business continuity.
 - **[Contract reference](contracts/README.md)** — the Soroban `AcrediaCredential` contract, storage/TTL model, and deployment.
 - **[Roadmap & backlog](ISSUE_DRAFTS.md)** — the production & market issue backlog.
-- **API reference** — _planned (see the "public verification API" item in the backlog)._
+- **[API reference](frontend/docs/openapi.json)** — OpenAPI 3.0 spec for every route under `frontend/src/app/api`; regenerate with `npm run openapi:generate` and verify with `npm run openapi:check`.
 
 ## 🤝 Contributing
 

@@ -5,6 +5,7 @@ import {
     buildPermissionsPolicy,
     buildSecurityHeaders,
 } from '../src/lib/securityHeaders';
+import { NETWORK_DEFAULTS } from '../src/lib/runtimeConfig';
 
 const NONCE = 'test-nonce-value';
 
@@ -43,6 +44,22 @@ const IPFS_DOMAINS = [
     'gateway.pinata.cloud',
     'ipfs.io',
     '*.ipfs.dweb.link',
+];
+
+const CONNECT_SRC_ALLOWLIST = [
+    "'self'",
+    '*.supabase.co',
+    'https://horizon-testnet.stellar.org',
+    'https://soroban-testnet.stellar.org',
+    'https://horizon.stellar.org',
+    'https://mainnet.sorobanrpc.com',
+    'https://gateway.pinata.cloud',
+    'https://ipfs.io',
+    'https://api.pinata.cloud',
+    'wss://relay.walletconnect.org',
+    'https://verify.walletconnect.org',
+    'https://pulse.walletconnect.org',
+    'https://rpc.walletconnect.org',
 ];
 
 describe('CSP directives', () => {
@@ -176,6 +193,20 @@ describe('connect-src', () => {
         // *.ipfs.dweb.link is for media/img, not connect; only explicit gateway domains go here.
         for (const domain of ['gateway.pinata.cloud', 'ipfs.io', 'api.pinata.cloud']) {
             expect(value).toContain(domain);
+        }
+    });
+
+    it('matches the documented least-privilege app, wallet, and service allowlist', () => {
+        expect(buildCspDirectives(NONCE, true)['connect-src'].split(/\s+/)).toEqual(
+            CONNECT_SRC_ALLOWLIST,
+        );
+    });
+
+    it('allows Horizon and Soroban RPC defaults for every supported network', () => {
+        const connectSources = buildCspDirectives(NONCE, true)['connect-src'];
+        for (const network of Object.values(NETWORK_DEFAULTS)) {
+            expect(connectSources).toContain(new URL(network.horizonUrl).origin);
+            expect(connectSources).toContain(new URL(network.sorobanRpcUrl).origin);
         }
     });
 });

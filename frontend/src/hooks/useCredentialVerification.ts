@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { extractTokenFromQrPayload } from '@/lib/verification';
 import { debugWarn } from '@/lib/debug';
+import { classifyConnectivity, verificationFailureMessage } from '@/lib/offlineVerification';
+import {
+    getVerificationErrorCode,
+    getVerificationErrorMessage,
+    getVerificationReasonCode,
+    type VerificationErrorCode,
+    type VerificationReasonCode,
+} from '@/lib/verificationCodes';
 
 export interface CredentialData {
     token_id: string;
@@ -49,6 +57,7 @@ function normalizeRevocationSource(value: unknown): RevocationSource {
  */
 export interface VerificationDetail {
     verified: boolean;
+    reasonCode: VerificationReasonCode;
     revoked: boolean;
     revocationSource: RevocationSource;
     onChainMatch: boolean;
@@ -72,6 +81,7 @@ export function useCredentialVerification(tokenId: string | null) {
     const [loading, setLoading] = useState(true);
     const [credential, setCredential] = useState<CredentialData | null>(null);
     const [error, setError] = useState<string | null>(null);
+    const [errorCode, setErrorCode] = useState<VerificationErrorCode | null>(null);
     const [verificationStatus, setVerificationStatus] = useState<'valid' | 'invalid' | 'revoked' | null>(null);
     const [integrityStatus, setIntegrityStatus] = useState<IntegrityStatus | null>(null);
     const [verificationDetail, setVerificationDetail] = useState<VerificationDetail | null>(null);
@@ -111,14 +121,18 @@ export function useCredentialVerification(tokenId: string | null) {
     }, [scanMode, stopScanner]);
 
     const verifyCredential = useCallback(async (token: string) => {
+        let responseErrorCode: VerificationErrorCode | null = null;
         try {
             setLoading(true);
             setError(null);
+            setErrorCode(null);
             const response = await fetch(`/api/verify/${encodeURIComponent(token)}`);
             const payload = await response.json();
 
             if (!response.ok || !payload?.success || !payload?.credential) {
-                throw new Error(payload?.error || 'Credential not found. The token ID may be invalid.');
+                responseErrorCode = getVerificationErrorCode(payload?.code);
+                setErrorCode(responseErrorCode);
+                throw new Error(getVerificationErrorMessage(payload?.code, payload?.error));
             }
 
             const safe = payload.credential;
@@ -151,20 +165,46 @@ export function useCredentialVerification(tokenId: string | null) {
                 },
             };
 
+            const reasonCode =
+                getVerificationReasonCode(verification?.reasonCode) ??
+                (safe.revoked || verification?.revoked
+                    ? 'REVOKED'
+                    : verification?.verified === false
+                      ? 'MISMATCH'
+                      : 'VERIFIED');
             setCredential(transformedData);
-            setVerificationStatus(safe.revoked ? 'revoked' : 'valid');
+            setVerificationStatus(
+                reasonCode === 'REVOKED'
+                    ? 'revoked'
+                    : reasonCode === 'MISMATCH'
+                      ? 'invalid'
+                      : 'valid',
+            );
             setIntegrityStatus(verification?.integrity?.status ?? null);
             setVerificationDetail({
                 verified: Boolean(verification?.verified),
+                reasonCode,
                 revoked: Boolean(verification?.revoked ?? safe.revoked),
                 revocationSource: normalizeRevocationSource(verification?.revocationSource ?? safe.revocationSource),
                 onChainMatch: Boolean(verification?.onChainMatch),
                 onChainFound: Boolean(verification?.onChainFound),
             });
         } catch (err: unknown) {
-            setError((err instanceof Error ? err.message : String(err)) || 'Failed to verify credential');
-            setVerificationStatus('invalid');
-            setIntegrityStatus(null);
+            // #91: distinguish offline / low-bandwidth failures from a genuine
+            // invalid credential. A failed fetch says nothing about validity.
+            const connection = typeof navigator === 'undefined'
+                ? 'online'
+                : classifyConnectivity(
+                    navigator.onLine,
+                    (navigator as Navigator & { connection?: { effectiveType?: string } }).connection?.effectiveType,
+                );
+            setError(
+                responseErrorCode
+                    ? getVerificationErrorMessage(responseErrorCode)
+                    : verificationFailureMessage(err, connection),
+            );
+            setVerificationStatus(null);
+            setIntegrityStatus(connection === 'online' ? null : 'unavailable');
             setVerificationDetail(null);
         } finally {
             setLoading(false);
@@ -277,6 +317,7 @@ export function useCredentialVerification(tokenId: string | null) {
         loading,
         credential,
         error,
+        errorCode,
         verificationStatus,
         integrityStatus,
         verificationDetail,

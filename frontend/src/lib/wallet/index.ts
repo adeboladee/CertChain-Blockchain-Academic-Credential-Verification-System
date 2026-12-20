@@ -9,6 +9,7 @@
 import { getE2eState, updateE2eState } from '@/lib/e2e';
 import { stellarKitAdapter, walletNameFor } from './adapter';
 import { capabilitiesFor } from './capabilities';
+import { WalletCapabilityError, WalletUserRejectedError } from './types';
 import type { ConnectedWallet, WalletAdapter } from './types';
 
 export * from './types';
@@ -34,12 +35,18 @@ export {
 const E2E_WALLET_ID = 'freighter';
 const E2E_FALLBACK_ADDRESS = 'GE2ECONNECTEDWALLET000000000000000000000000000000000';
 
+/** The stand-in wallet's ID; a spec can swap it via `E2eState.wallet` (#315). */
+function e2eWalletId(): string {
+    return getE2eState()?.wallet?.walletId ?? E2E_WALLET_ID;
+}
+
 function e2eWallet(address: string): ConnectedWallet {
+    const walletId = e2eWalletId();
     return {
         address,
-        walletId: E2E_WALLET_ID,
-        walletName: walletNameFor(E2E_WALLET_ID),
-        capabilities: capabilitiesFor(E2E_WALLET_ID),
+        walletId,
+        walletName: walletNameFor(walletId),
+        capabilities: capabilitiesFor(walletId),
     };
 }
 
@@ -54,7 +61,14 @@ export const walletAdapter: WalletAdapter = {
     async connect() {
         const state = getE2eState();
         if (state?.enabled) {
-            const address = state.walletAddress || E2E_FALLBACK_ADDRESS;
+            if (state.wallet?.connectError === 'rejected') {
+                throw new WalletUserRejectedError();
+            }
+            if (state.wallet?.connectError === 'error') {
+                throw new Error('The wallet is locked. Unlock it and try again.');
+            }
+            const address =
+                state.walletAddress || state.wallet?.connectAddress || E2E_FALLBACK_ADDRESS;
             updateE2eState((draft) => {
                 draft.walletAddress = address;
             });
@@ -92,7 +106,18 @@ export const walletAdapter: WalletAdapter = {
     },
 
     async signMessage(message, options) {
-        if (getE2eState()?.enabled) {
+        const state = getE2eState();
+        if (state?.enabled) {
+            if (state.wallet?.signMessageError === 'rejected') {
+                throw new WalletUserRejectedError();
+            }
+            const walletId = e2eWalletId();
+            if (
+                state.wallet?.signMessageError === 'unsupported' ||
+                !capabilitiesFor(walletId).signMessage
+            ) {
+                throw new WalletCapabilityError(walletNameFor(walletId), 'signMessage');
+            }
             return Buffer.from(`e2e-signature:${message}`).toString('base64');
         }
         return stellarKitAdapter.signMessage(message, options);
@@ -100,7 +125,8 @@ export const walletAdapter: WalletAdapter = {
 
     async listWallets() {
         if (getE2eState()?.enabled) {
-            return [{ id: E2E_WALLET_ID, name: walletNameFor(E2E_WALLET_ID), isAvailable: true }];
+            const walletId = e2eWalletId();
+            return [{ id: walletId, name: walletNameFor(walletId), isAvailable: true }];
         }
         return stellarKitAdapter.listWallets();
     },

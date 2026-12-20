@@ -9,7 +9,11 @@ import {
     parseCredentialCsv,
     validateCsvRows,
     downloadCsvTemplate,
+    validateCsvFile,
     MAX_BATCH_CHUNK_SIZE,
+    MAX_CREDENTIAL_IMPORT_BYTES,
+    MAX_CREDENTIAL_IMPORT_ROWS,
+    createInFlightGuard,
     type CsvCredentialRow,
     type CsvRowValidation,
 } from '@/lib/batchCredentialImport';
@@ -59,6 +63,9 @@ export function BatchCredentialImport({
     const [progress, setProgress] = useState<BatchIssuanceProgress | null>(null);
     const [summary, setSummary] = useState<BatchIssuanceSummary | null>(null);
     const [isBusy, setIsBusy] = useState(false);
+    // Synchronous latch: `isBusy` is stale until the next render, so a
+    // double-click could otherwise start two batch submissions.
+    const [issueGuard] = useState(createInFlightGuard);
 
     const validRows = useMemo(
         () => validations.filter((v) => v.errors.length === 0).map((v) => v.row),
@@ -77,6 +84,15 @@ export function BatchCredentialImport({
         setProgress(null);
 
         try {
+            const fileError = validateCsvFile(file);
+            if (fileError) {
+                setParseErrors([fileError]);
+                setValidations([]);
+                setPhase('select');
+                toast.error(fileError);
+                return;
+            }
+
             const text = await file.text();
             const { rows, parseErrors: fileErrors } = parseCredentialCsv(text);
             setParseErrors(fileErrors);
@@ -112,6 +128,9 @@ export function BatchCredentialImport({
             return;
         }
         if (rows.length === 0) {
+            return;
+        }
+        if (!issueGuard.acquire()) {
             return;
         }
 
@@ -150,6 +169,7 @@ export function BatchCredentialImport({
             );
             setPhase('preview');
         } finally {
+            issueGuard.release();
             setIsBusy(false);
         }
     };
@@ -181,7 +201,8 @@ export function BatchCredentialImport({
                         signature — far fewer signatures than issuing one by one. Every row is
                         validated before anything is uploaded or signed. This path is metadata-only
                         (no attached certificate file per row) — use &quot;Issue credential&quot; for a
-                        single credential with an uploaded document.
+                        single credential with an uploaded document. Imports are limited to{' '}
+                        {MAX_CREDENTIAL_IMPORT_ROWS} rows and {MAX_CREDENTIAL_IMPORT_BYTES / 1024 / 1024} MB.
                     </p>
                     <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border p-10 text-center hover:bg-secondary/50">
                         <FileSpreadsheet className="h-8 w-8 text-muted-foreground" />

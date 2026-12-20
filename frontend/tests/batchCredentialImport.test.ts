@@ -2,13 +2,44 @@ import { describe, expect, it } from 'vitest';
 import {
     buildCsvTemplateString,
     chunkRows,
+    createInFlightGuard,
     CSV_TEMPLATE_COLUMNS,
     KNOWN_CREDENTIAL_TYPES,
+    MAX_CREDENTIAL_IMPORT_BYTES,
+    MAX_CREDENTIAL_IMPORT_ROWS,
     parseCredentialCsv,
+    validateCsvFile,
     validateCsvRow,
     validateCsvRows,
     type CsvCredentialRow,
 } from '../src/lib/batchCredentialImport';
+
+describe('createInFlightGuard', () => {
+    it('lets only one caller in while a submission is in flight (double-click)', () => {
+        const guard = createInFlightGuard();
+
+        // Two clicks before any re-render: only the first starts a batch.
+        expect(guard.acquire()).toBe(true);
+        expect(guard.acquire()).toBe(false);
+        expect(guard.acquire()).toBe(false);
+    });
+
+    it('admits a new submission (e.g. retry remaining) once the previous one releases', () => {
+        const guard = createInFlightGuard();
+
+        expect(guard.acquire()).toBe(true);
+        guard.release();
+        expect(guard.acquire()).toBe(true);
+    });
+
+    it('keeps guarding if the in-flight submission never releases', () => {
+        const guard = createInFlightGuard();
+
+        expect(guard.acquire()).toBe(true);
+        // No release yet: a second submission must not start.
+        expect(guard.acquire()).toBe(false);
+    });
+});
 
 const validRow: CsvCredentialRow = {
     rowNumber: 1,
@@ -61,6 +92,45 @@ describe('parseCredentialCsv', () => {
         const { rows, parseErrors } = parseCredentialCsv(text);
         expect(rows).toEqual([]);
         expect(parseErrors).toEqual([]);
+    });
+
+    it('rejects CSV payloads over the row limit', () => {
+        const values = [
+            validRow.studentName,
+            validRow.studentWalletAddress,
+            validRow.studentEmail ?? '',
+            validRow.credentialType,
+            validRow.degree,
+            validRow.major ?? '',
+            validRow.gpa ?? '',
+            validRow.issueDate,
+            validRow.evidenceUrl ?? '',
+        ];
+        const text = toCsvText(
+            [...CSV_TEMPLATE_COLUMNS],
+            Array.from({ length: MAX_CREDENTIAL_IMPORT_ROWS + 1 }, () => values),
+        );
+
+        const { parseErrors } = parseCredentialCsv(text);
+
+        expect(parseErrors.join(' ')).toContain(`limit is ${MAX_CREDENTIAL_IMPORT_ROWS}`);
+    });
+
+    it('rejects CSV payloads over the byte limit', () => {
+        const { parseErrors } = parseCredentialCsv('x'.repeat(MAX_CREDENTIAL_IMPORT_BYTES + 1));
+
+        expect(parseErrors.join(' ')).toContain(`limit is ${MAX_CREDENTIAL_IMPORT_BYTES} bytes`);
+    });
+
+    it('validateCsvFile rejects oversized and non-CSV files before they are read', () => {
+        expect(validateCsvFile({ name: 'big.csv', size: MAX_CREDENTIAL_IMPORT_BYTES + 1 })).toContain(
+            `limit is ${MAX_CREDENTIAL_IMPORT_BYTES} bytes`,
+        );
+        expect(validateCsvFile({ name: 'notes.pdf', size: 10 })).toBe('Only .csv files can be imported.');
+    });
+
+    it('validateCsvFile accepts a CSV within the limit', () => {
+        expect(validateCsvFile({ name: 'roster.CSV', size: MAX_CREDENTIAL_IMPORT_BYTES })).toBeNull();
     });
 
     it('lowercases credentialType and trims whitespace on every field', () => {

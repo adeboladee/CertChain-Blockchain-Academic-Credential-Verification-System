@@ -91,6 +91,25 @@ export function parseStudentCsv(fileText: string): StudentCsvParseResult {
  * When one *is* supplied it must be a real address, since a typo here would
  * mint a credential to an address nobody controls.
  */
+/** Parse roster CSV without letting a parser/read failure break the import UI. */
+export function safeParseStudentCsv(
+    fileText: string,
+    parser: (text: string) => StudentCsvParseResult = parseStudentCsv,
+): StudentCsvParseResult & { fatalError: string | null } {
+    try {
+        return { ...parser(fileText), fatalError: null };
+    } catch (err) {
+        const reason = err instanceof Error ? err.message : 'unknown parser error';
+        return {
+            rows: [],
+            parseErrors: [
+                `This CSV could not be read (${reason}). Check the file and try again, or download the template.`,
+            ],
+            fatalError: reason,
+        };
+    }
+}
+
 export function validateStudentRow(
     row: CsvStudentRow,
     isWalletAddressValid = isValidAddress,

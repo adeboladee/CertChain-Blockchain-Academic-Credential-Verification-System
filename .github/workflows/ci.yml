@@ -15,18 +15,39 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  seed-database:
+    name: Supabase Migrations & Seed
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./frontend
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Start local Supabase and load seed
+        run: |
+          supabase start
+          supabase db reset --local
+
   secret-scan:
     name: Secret Scan (Gitleaks)
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Run Gitleaks
-        uses: gitleaks/gitleaks-action@v3
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_CONFIG: .gitleaks.toml
@@ -41,10 +62,10 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: npm
@@ -56,16 +77,45 @@ jobs:
       - name: Run ESLint
         run: npm run lint
 
+      - name: Check OpenAPI reference covers every route
+        run: npm run openapi:check
+
       - name: Run Vitest Unit Tests with Coverage
         run: npm run test -- --coverage
 
       - name: Enforce Minimum Coverage
         run: |
-          node -e "const fs=require('fs'); const path='coverage/coverage-summary.json'; if(!fs.existsSync(path)){console.error('Coverage summary missing'); process.exit(1);} const summary=JSON.parse(fs.readFileSync(path,'utf8')); const lines=summary.total.lines.pct; const statements=summary.total.statements.pct; const branches=summary.total.branches.pct; const functions=summary.total.functions.pct; console.log('Coverage summary:', { lines, statements, branches, functions }); const threshold=55; if(lines < threshold || statements < threshold || branches < threshold || functions < threshold){ console.error('Coverage below minimum threshold of 55%'); process.exit(1);}"
+          node -e "
+          const fs = require('fs');
+          const path = 'coverage/coverage-summary.json';
+          if (!fs.existsSync(path)) { console.error('Coverage summary missing'); process.exit(1); }
+          const summary = JSON.parse(fs.readFileSync(path, 'utf8'));
+          const { lines, statements, branches, functions } = summary.total;
+          console.log('Global coverage:', { lines: lines.pct, statements: statements.pct, branches: branches.pct, functions: functions.pct });
+          const globalThreshold = 60;
+          let failed = false;
+          for (const [metric, data] of Object.entries({ lines, statements, branches, functions })) {
+            if (data.pct < globalThreshold) {
+              console.error('Global ' + metric + ' coverage ' + data.pct + '% is below ' + globalThreshold + '%');
+              failed = true;
+            }
+          }
+          // Per-module thresholds for security-critical areas.
+          const moduleThresholds = { 'src/app/api/auth': 70, 'src/app/api/verify': 70, 'src/lib/rate-limit': 70, 'src/lib/stellar': 65 };
+          for (const [mod, threshold] of Object.entries(moduleThresholds)) {
+            const key = Object.keys(summary).find(k => k.includes(mod));
+            if (key && summary[key].lines.pct < threshold) {
+              console.error(mod + ' line coverage ' + summary[key].lines.pct + '% is below module threshold of ' + threshold + '%');
+              failed = true;
+            }
+          }
+          if (failed) process.exit(1);
+          console.log('All coverage thresholds met.');
+          "
 
       - name: Upload Coverage Report
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: frontend-coverage
           path: frontend/coverage
@@ -81,10 +131,10 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: npm
@@ -101,14 +151,17 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: "placeholder-service-role-key"
           NEXT_PUBLIC_CREDENTIAL_NFT_CONTRACT: "CARWFW27MJ3OJADAUAHI3TDFHIL62YMLVEKTUTMSNXOMH7JJTNZKC3DK"
           NEXT_PUBLIC_CREDENTIAL_REGISTRY_CONTRACT: "CARWFW27MJ3OJADAUAHI3TDFHIL62YMLVEKTUTMSNXOMH7JJTNZKC3DK"
-          NEXT_PUBLIC_CHAIN_ID: "testnet"
-          NEXT_PUBLIC_NETWORK_NAME: "testnet"
-          NEXT_PUBLIC_HORIZON_URL: "https://horizon-testnet.stellar.org"
-          NEXT_PUBLIC_SOROBAN_RPC_URL: "https://soroban-testnet.stellar.org"
-          NEXT_PUBLIC_NETWORK_PASSPHRASE: "Test SDF Network ; September 2015"
+          NEXT_PUBLIC_STELLAR_NETWORK: "testnet"
           PINATA_JWT: "placeholder-pinata-jwt"
           NEXT_PUBLIC_PINATA_GATEWAY: "https://gateway.pinata.cloud"
           NEXT_PUBLIC_ENABLE_DEBUG_LOGS: "false"
+
+      - name: Upload Production Build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frontend-build
+          path: frontend/.next
+          if-no-files-found: error
 
   browser-e2e:
     name: Browser E2E & A11y
@@ -120,10 +173,10 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: npm
@@ -132,19 +185,74 @@ jobs:
       - name: Install Dependencies
         run: npm ci
 
+      - name: Download Production Build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: frontend-build
+          path: frontend/.next
+
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
 
       - name: Run Playwright E2E and A11y
         run: npm run test:browser
+        env:
+          CI: "true"
+          NEXT_PUBLIC_SUPABASE_URL: "https://placeholder.supabase.co"
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: "placeholder"
+          SUPABASE_SERVICE_ROLE_KEY: "placeholder-service-role-key"
+          NEXT_PUBLIC_CREDENTIAL_NFT_CONTRACT: "CARWFW27MJ3OJADAUAHI3TDFHIL62YMLVEKTUTMSNXOMH7JJTNZKC3DK"
+          NEXT_PUBLIC_CREDENTIAL_REGISTRY_CONTRACT: "CARWFW27MJ3OJADAUAHI3TDFHIL62YMLVEKTUTMSNXOMH7JJTNZKC3DK"
+          NEXT_PUBLIC_STELLAR_NETWORK: "testnet"
+          PINATA_JWT: "placeholder-pinata-jwt"
+          NEXT_PUBLIC_PINATA_GATEWAY: "https://gateway.pinata.cloud"
+          NEXT_PUBLIC_ENABLE_DEBUG_LOGS: "false"
 
       - name: Upload Playwright Report
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-report
           path: frontend/playwright-report
           if-no-files-found: ignore
+
+      - name: Upload Playwright Traces
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-traces
+          path: frontend/test-results
+          if-no-files-found: ignore
+
+  deploy-security-check:
+    name: Post-Deploy Security Headers & Nonce Rotation
+    needs: build
+    if: github.event_name == 'push' && vars.PREVIEW_URL != ''
+    runs-on: ubuntu-latest
+    env:
+      BASE_URL: ${{ vars.PREVIEW_URL }}
+    defaults:
+      run:
+        working-directory: ./frontend
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Verify Security Headers
+        run: bash scripts/check-security-headers.sh
+
+      - name: Verify CSP Nonce Rotation
+        run: |
+          nonce_of() {
+            curl -sI "$1" | tr -d '\r' | grep -i '^content-security-policy' | grep -o "'nonce-[^']*'" | head -n1
+          }
+          a=$(nonce_of "$BASE_URL/")
+          b=$(nonce_of "$BASE_URL/api/health")
+          c=$(nonce_of "$BASE_URL/")
+          echo "nonces: $a | $b | $c"
+          if [ -z "$a" ]; then echo "No CSP nonce found"; exit 1; fi
+          if [ "$a" = "$c" ]; then echo "Nonce did not rotate between requests"; exit 1; fi
 
   smart-contracts:
     name: Soroban Contract Checks
@@ -156,7 +264,7 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Rust Toolchain
         run: |
@@ -166,7 +274,7 @@ jobs:
 
       - name: Install Stellar CLI
         run: |
-          # Download pre-built binary — avoids a 10-15 min cargo compile in CI.
+          # Download pre-built binary â€” avoids a 10-15 min cargo compile in CI.
           # soroban-sdk v29 requires stellar-cli >= v25.2.0.
           STELLAR_VERSION="30.0.1"
           curl -sL "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_VERSION}/stellar-cli-${STELLAR_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
@@ -174,32 +282,169 @@ jobs:
           stellar --version
 
       - name: Cache Cargo Dependencies
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            contracts/target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('contracts/Cargo.toml', 'contracts/Cargo.lock') }}
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-
 
-      - name: Check Formatting
-        run: cargo fmt -- --check
+      - name: Check formatting
+        run: cargo fmt --all -- --check
 
-      - name: Compile to optimized WASM
-        # soroban-sdk v29 build.rs checks for SOROBAN_SDK_BUILD_SYSTEM_SUPPORTS_SPEC_SHAKING_V2
-        # which is only set by `stellar contract build`. Using cargo build directly fails.
-        run: stellar contract build
+      - name: Build WASM
+        run: cargo build --release --target wasm32v1-none
 
-      - name: Run Contract Tests
-        run: cargo test --lib
+      - name: Run contract tests
+        run: cargo test
 
-      - name: Run Clippy Linter
-        # SOROBAN_SDK_BUILD_SYSTEM_SUPPORTS_SPEC_SHAKING_V2 must be set so
-        # soroban-sdk's build.rs does not abort; it is normally set by
-        # 'stellar contract build' but clippy invokes cargo directly.
-        env:
-          SOROBAN_SDK_BUILD_SYSTEM_SUPPORTS_SPEC_SHAKING_V2: "1"
-        run: cargo clippy --target wasm32v1-none
+      - name: Clippy
+        run: cargo clippy -- -D warnings
+
+      - name: Verify checked-in TypeScript bindings are current
+        run: |
+          set -euo pipefail
+          BINDING=../frontend/src/contracts/certchain.ts
+          cp "$BINDING" /tmp/certchain.ts.expected
+          make bindings
+          if ! diff -u /tmp/certchain.ts.expected "$BINDING"; then
+            echo "::error::Generated TypeScript bindings differ from the checked-in file."
+            echo "Run 'make bindings' in contracts/ and commit frontend/src/contracts/certchain.ts."
+            exit 1
+          fi
+          echo "âœ… TypeScript bindings match the compiled WASM."
+
+  smoke-test:
+    name: Mainnet Readiness Smoke Test (testnet staging)
+    # Runs the documented smoke test (issue → verify → revoke one credential)
+    # against an ephemeral testnet deployment on every push to the release branches.
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./contracts
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Rust Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup default stable
+          rustup target add wasm32v1-none
+
+      - name: Install Stellar CLI
+        run: |
+          # soroban-sdk v29 requires stellar-cli >= v25.2.0.
+          STELLAR_VERSION="30.0.1"
+          curl -sL "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_VERSION}/stellar-cli-${STELLAR_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+            | tar -xz -C /usr/local/bin stellar
+          stellar --version
+
+      - name: Cache Cargo Dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Build optimized WASM
+        run: |
+          cargo build --release --target wasm32v1-none
+          stellar contract optimize --wasm target/wasm32v1-none/release/certchain_stellar.wasm --optimize=false
+
+      - name: Generate and fund ephemeral testnet deployer
+        id: deployer
+        run: |
+          set -euo pipefail
+          stellar keys generate smoke-deployer --network testnet
+          DEPLOYER_ADDR=$(stellar keys address smoke-deployer --network testnet)
+          echo "deployer_address=$DEPLOYER_ADDR" >> "$GITHUB_OUTPUT"
+          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "https://friendbot.stellar.org?addr=${DEPLOYER_ADDR}")
+          if [ "$HTTP_CODE" != "200" ]; then echo "❌ Failed to fund deployer via friendbot (HTTP $HTTP_CODE)"; exit 1; fi
+          echo "✅ Deployer funded: $DEPLOYER_ADDR"
+
+      - name: Deploy contract to testnet
+        id: deploy
+        run: |
+          set -euo pipefail
+          OUTPUT=$(stellar contract deploy \
+            --wasm target/wasm32v1-none/release/certchain_stellar.wasm \
+            --network testnet \
+            --source smoke-deployer \
+            --optimize=false)
+          echo "$OUTPUT"
+          CONTRACT_ID=$(echo "$OUTPUT" | grep -oE 'Contract Id: [A-Z0-9]{56}' | awk '{print $NF}')
+          if [ -z "$CONTRACT_ID" ]; then echo "❌ Could not parse deployed contract ID"; exit 1; fi
+          echo "contract_id=$CONTRACT_ID" >> "$GITHUB_OUTPUT"
+          echo "✅ Deployed contract: $CONTRACT_ID"
+
+      - name: Initialize contract (deployer as owner)
+        run: |
+          set -euo pipefail
+          OWNER=$(stellar keys address smoke-deployer --network testnet)
+          stellar contract invoke \
+            --id ${{ steps.deploy.outputs.contract_id }} \
+            --network testnet \
+            --source smoke-deployer \
+            -- initialize \
+            --owner "$OWNER"
+          echo "✅ Contract initialized. Owner: $OWNER"
+
+      - name: Generate and fund ephemeral testnet issuer
+        id: issuer
+        run: |
+          set -euo pipefail
+          stellar keys generate smoke-issuer --network testnet
+          ISSUER_ADDR=$(stellar keys address smoke-issuer --network testnet)
+          ISSUER_SECRET=$(stellar keys secret smoke-issuer)
+          echo "issuer_address=$ISSUER_ADDR" >> "$GITHUB_OUTPUT"
+          echo "issuer_secret=$ISSUER_SECRET" >> "$GITHUB_OUTPUT"
+          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "https://friendbot.stellar.org?addr=${ISSUER_ADDR}")
+          if [ "$HTTP_CODE" != "200" ]; then echo "❌ Failed to fund issuer via friendbot (HTTP $HTTP_CODE)"; exit 1; fi
+          echo "✅ Issuer funded: $ISSUER_ADDR"
+
+      - name: Authorize issuer on contract
+        run: |
+          set -euo pipefail
+          stellar contract invoke \
+            --id ${{ steps.deploy.outputs.contract_id }} \
+            --network testnet \
+            --source smoke-deployer \
+            -- authorize_issuer \
+            --issuer ${{ steps.issuer.outputs.issuer_address }}
+          echo "✅ Issuer authorized: ${{ steps.issuer.outputs.issuer_address }}"
+
+      - name: Generate smoke-test credential hash
+        id: hash
+        run: |
+          set -euo pipefail
+          HASH=$(printf 'certchain-smoke-test-%s' "$(date +%s)" | sha256sum | awk '{print $1}')
+          echo "hash=$HASH" >> "$GITHUB_OUTPUT"
+          echo "✅ Credential hash: $HASH"
+
+      - name: Run smoke test against testnet staging
+        working-directory: ./frontend
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npx tsx scripts/smoke-test.ts \
+            --network testnet \
+            --contract-id "${{ steps.deploy.outputs.contract_id }}" \
+            --issuer-secret-key "${{ steps.issuer.outputs.issuer_secret }}" \
+            --student-address "${{ steps.issuer.outputs.issuer_address }}" \
+            --credential-hash "${{ steps.hash.outputs.hash }}"
+          echo "✅ Smoke test passed"
+
+      - name: Upload smoke test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-test-results
+          path: frontend/smoke-test-results-testnet.json
+          if-no-files-found: warn

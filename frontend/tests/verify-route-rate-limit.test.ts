@@ -87,6 +87,7 @@ describe('verify route rate limiting', () => {
         expect(blockedResponse.headers.get('Retry-After')).toBeTruthy();
         await expect(blockedResponse.json()).resolves.toEqual({
             success: false,
+            code: 'RATE_LIMITED',
             error: 'Too many requests',
         });
     });

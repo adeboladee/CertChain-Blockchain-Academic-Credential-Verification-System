@@ -17,6 +17,13 @@
  * This endpoint is intentionally public and unauthenticated. It contains
  * no PII and no secrets. It does NOT expose environment variable values.
  *
+ * Because it is public, the probes are not run per request (Issue #313):
+ * results are cached per process for HEALTH_CACHE_TTL_MS (default 15 s) and
+ * concurrent requests share one run, so traffic to this endpoint cannot turn
+ * into unbounded outbound probes. `timestamp` is when the probes ran;
+ * `cache.hit` / `cache.ageSeconds` and the `X-Health-Cache` header say whether
+ * this response reused them. `Cache-Control` lets a CDN absorb repeats too.
+ *
  * The contract info read doubles as a liveness probe for the contract itself:
  * if the Soroban RPC is reachable and `get_contract_info` returns the expected
  * name and version, the contract is alive and correctly configured.
@@ -33,6 +40,7 @@ import {
     xdr,
 } from '@stellar/stellar-sdk';
 import { runtimeConfig } from '@/lib/runtimeConfig';
+import { healthCacheTtlMs, healthProbeCache } from '@/lib/healthCache';
 
 /** Maximum ms to wait for each dependency probe before timing out. */
 const PROBE_TIMEOUT_MS = 8_000;
@@ -47,6 +55,7 @@ interface DependencyResult {
 
 interface HealthResponse {
     status: 'healthy' | 'degraded' | 'unhealthy';
+    /** When the dependency probes ran (may be earlier than the request). */
     timestamp: string;
     network: string;
     contractId: string;
@@ -55,7 +64,14 @@ interface HealthResponse {
         supabase: DependencyResult;
         ipfsGateway: DependencyResult;
     };
+    cache: {
+        hit: boolean;
+        ageSeconds: number;
+        ttlSeconds: number;
+    };
 }
+
+type ProbedHealth = Omit<HealthResponse, 'cache'>;
 
 // ---------------------------------------------------------------------------
 // Probes
@@ -230,7 +246,7 @@ async function probeIpfsGateway(): Promise<DependencyResult> {
 // Route handler
 // ---------------------------------------------------------------------------
 
-export async function GET(): Promise<NextResponse<HealthResponse>> {
+async function runProbes(): Promise<{ httpStatus: number; body: ProbedHealth }> {
     const [sorobanRpc, supabase, ipfsGateway] = await Promise.all([
         probeSorobanRpc(),
         probeSupabase(),
@@ -249,7 +265,7 @@ export async function GET(): Promise<NextResponse<HealthResponse>> {
 
     const httpStatus = allHealthy ? 200 : allUnreachable ? 503 : 207;
 
-    const body: HealthResponse = {
+    const body: ProbedHealth = {
         status: overallStatus,
         timestamp: new Date().toISOString(),
         network: runtimeConfig.stellar.networkName,
@@ -257,5 +273,34 @@ export async function GET(): Promise<NextResponse<HealthResponse>> {
         dependencies: { sorobanRpc, supabase, ipfsGateway },
     };
 
-    return NextResponse.json(body, { status: httpStatus });
+    return { httpStatus, body };
+}
+
+export async function GET(): Promise<NextResponse<HealthResponse>> {
+    const ttlMs = healthCacheTtlMs();
+    const { value, hit, ageMs } = await healthProbeCache.get(runProbes, ttlMs);
+    const probed = value.body as ProbedHealth;
+
+    const ttlSeconds = Math.floor(ttlMs / 1000);
+    const ageSeconds = Math.floor(ageMs / 1000);
+    const body: HealthResponse = {
+        ...probed,
+        cache: { hit, ageSeconds, ttlSeconds },
+    };
+
+    // Let shared caches serve the rest of this result's window as well. With
+    // the cache disabled (TTL 0) nothing downstream may store it either.
+    const remainingSeconds = Math.max(0, Math.ceil((ttlMs - ageMs) / 1000));
+    const cacheControl =
+        remainingSeconds > 0
+            ? `public, max-age=${remainingSeconds}, s-maxage=${remainingSeconds}`
+            : 'no-store';
+
+    return NextResponse.json(body, {
+        status: value.httpStatus,
+        headers: {
+            'Cache-Control': cacheControl,
+            'X-Health-Cache': hit ? 'HIT' : 'MISS',
+        },
+    });
 }

@@ -77,6 +77,21 @@ async function redisSet(key: string, value: string, ttlSeconds: number): Promise
     }
 }
 
+async function redisDel(key: string): Promise<void> {
+    const cfg = getUpstashConfig();
+    if (!cfg) return;
+
+    try {
+        await fetch(`${cfg.url}/del/${encodeURIComponent(key)}`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${cfg.token}` },
+            signal: AbortSignal.timeout(3_000),
+        });
+    } catch (err) {
+        captureException(err, { context: 'verificationCache.redisDel', key });
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Cache key builders
 // ---------------------------------------------------------------------------
@@ -163,9 +178,24 @@ export async function setCachedRevocationStatus(
     recordMetric('verification.cache.write', 1, { kind: 'revocation', tokenId });
 }
 
+/**
+ * Removes a cached revocation result so the next verification reads the live
+ * chain status. Never throws; a failed delete is safe because the short TTL
+ * still bounds the stale window.
+ */
+export async function invalidateCachedRevocationStatus(tokenId: string): Promise<void> {
+    await redisDel(revocationKey(tokenId));
+    recordMetric('verification.cache.invalidate', 1, { kind: 'revocation', tokenId });
+}
+
 // ---------------------------------------------------------------------------
 // Documented TTLs (for HTTP Cache-Control header in the route)
 // ---------------------------------------------------------------------------
 
-/** Maximum seconds a CDN/browser may cache a verification response. */
+/**
+ * Caching policy for GET /api/verify/[token] (Issue #345):
+ * - verified (200): `public, s-maxage=<this TTL>, stale-while-revalidate=30`
+ * - revoked / mismatch / unavailable (200) and all errors (4xx/5xx): `no-store`
+ *
+ * Maximum seconds a CDN/browser may cache a verified verification response. */
 export const RESPONSE_CACHE_MAX_AGE_SECONDS = REVOCATION_TTL_SECONDS;

@@ -36,7 +36,8 @@ const ContactSchema = z.object({
         .string()
         .trim()
         .min(2, 'Please enter your name (at least 2 characters).')
-        .max(100, 'Name must be 100 characters or fewer.'),
+        .max(100, 'Name must be 100 characters or fewer.')
+        .transform((value) => value.replace(/\s+/g, ' ')),
     email: z
         .string()
         .trim()
@@ -48,7 +49,14 @@ const ContactSchema = z.object({
         .string()
         .trim()
         .min(10, 'Please write at least 10 characters so we can help.')
-        .max(5000, 'Message must be 5000 characters or fewer.'),
+        .max(5000, 'Message must be 5000 characters or fewer.')
+        .transform((value) =>
+            value
+                .replace(/\r\n?/g, '\n')
+                .split('\n')
+                .map((line) => line.trim().replace(/[ \t]+/g, ' '))
+                .join('\n'),
+        ),
     /**
      * Honeypot — hidden from real users, so it must stay empty.
      *

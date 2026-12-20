@@ -20,9 +20,28 @@ procedure.
 | Independent smart-contract audit | ❌ Not started | Required before mainnet |
 | Contract owner key custody (multisig / HSM) | ❌ Not decided | Single key is unacceptable for production |
 | Credential TTL keeper (funded + monitored) | ⚠️ Partial | Keeper exists; funding and alerting not in place |
-| Distributed rate limiting provisioned | ⚠️ Not provisioned | Upstash Redis config exists; not deployed |
+| Distributed rate limiting provisioned | ⚠️ Pending deployment | Upstash Redis instance to be created; env vars to be set in production; verify via `/api/admin/rate-limit-health` |
 | CRON_SECRET set in production environment | ⚠️ Partial | Route exists; secret not configured on host |
 | Custom SMTP configured | ⚠️ Partial | Guide exists; not wired up for production volume |
+
+---
+
+## SEP-0001 discovery document
+
+`frontend/public/stellar.toml` is served at `/.well-known/stellar.toml` through a Next.js
+rewrite (Next.js does not serve dot-directories from `public/`). Before announcing a domain —
+and after every deployment that changes it — verify the live document:
+
+```bash
+cd frontend
+DEPLOY_URL=https://acredia-stellar-tau.vercel.app npm run check:stellar-toml
+```
+
+The smoke check fails on a 404, a missing/invalid `VERSION`, `SIGNING_KEY`, principal or contract
+section, or an `ORG_URL` that does not match `DEPLOY_URL`. Then run the public validator at
+<https://stellar.expert/validator> against `https://acredia-stellar-tau.vercel.app/` and confirm
+it reports success. `ORG_URL` must stay identical to the domain that serves the file; update it
+and re-run both checks if the deployment URL changes.
 
 ---
 
@@ -68,13 +87,16 @@ TTL is set to ~1 year on issuance. If no one bumps it, the credential entry arch
 and is no longer immediately readable (it can be restored, but that requires a restore operation).
 
 **What exists:** `worker/pinKeeper.ts` runs the IPFS side. A `bump_credential` entry point
-exists on the contract and is callable by anyone.
+exists on the contract and is callable by anyone. The scheduled bump job is
+`GET /api/cron/ttl-keeper` (Vercel Cron, daily 02:00 UTC): it enumerates credential
+token IDs approaching their TTL threshold and submits `bump_credential`, recording each
+transaction hash in the run summary — see `docs/ops/ttl-keeper.md`.
 
 **What's needed:**
-- A funded Stellar account dedicated to TTL bumping
-- A scheduled process (cron job or Vercel Cron) calling `bump_credential` for all token IDs
-  approaching their threshold
-- Alerting if the bumper account's balance drops below a safe threshold
+- A funded Stellar account dedicated to TTL bumping (`TTL_KEEPER_ACCOUNT_SECRET` /
+  `TTL_KEEPER_ACCOUNT_PUBLIC`)
+- Alerting if the bumper account's balance drops below a safe threshold (the run sets
+  `lowBalance`/`alert`; wire an alerting rule on it)
 
 ---
 
@@ -88,8 +110,11 @@ across multiple instances.
 **What exists:** `frontend/src/lib/rateLimit.ts` is wired to Upstash Redis with graceful
 fallback to in-memory.
 
-**What's needed:** Set `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` in the Vercel
-production environment. This is a configuration step, not a code change.
+**What's needed:**
+- Create the Upstash Redis instance and record it in the ops inventory
+- Set `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` in the Vercel production environment. This is a configuration step, not a code change.
+- Verify the limiter is using Redis: `GET /api/admin/rate-limit-health` should report the Redis backend in production
+- Verify cross-instance throttling: a burst of verification requests must be throttled across instances, not per-instance
 
 ---
 
@@ -117,7 +142,23 @@ When all 4 blockers above are resolved:
 
 4. Provision the first institution's wallet on mainnet via the admin dashboard.
 
-5. Run a smoke test: issue one credential, verify it, revoke it.
+5. Run the smoke test against mainnet: issue one credential, verify it, revoke it.
+   The script is network-parameterized, exits non-zero on any failed step, and
+   records transaction hashes to a results file for pass/fail evidence:
+
+   ```bash
+   cd frontend
+   npx tsx scripts/smoke-test.ts \
+     --network mainnet \
+     --contract-id <MAINNET_CONTRACT_ID> \
+     --issuer-secret-key <ISSUER_SECRET_KEY> \
+     --student-address <STUDENT_ADDRESS> \
+     --credential-hash <SHA256_HEX>
+   ```
+
+   The same script runs in CI against testnet staging (see `.github/workflows/ci.yml`,
+   `smoke-test` job). Re-running it immediately after mainnet cutover provides the
+   recorded pass/fail evidence the manual exercise previously lacked.
 
 6. Monitor the Stellar Expert explorer for the first 24 hours.
 

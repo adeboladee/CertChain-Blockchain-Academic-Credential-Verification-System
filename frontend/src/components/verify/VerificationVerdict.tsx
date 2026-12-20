@@ -3,7 +3,7 @@
 import { AlertCircle, CheckCircle2, HelpCircle, ShieldOff } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
-export type VerdictKind = 'verified' | 'revoked' | 'not-found' | 'unavailable';
+export type VerdictKind = 'verified' | 'revoked' | 'mismatch' | 'not-found' | 'unavailable';
 
 interface VerdictConfig {
     icon: typeof CheckCircle2;
@@ -29,6 +29,13 @@ const VERDICTS: Record<VerdictKind, VerdictConfig> = {
         chip: 'bg-warning/15 text-warning',
         title: 'Credential Revoked',
         line: 'This credential has been revoked and should no longer be relied on.',
+    },
+    mismatch: {
+        icon: AlertCircle,
+        container: 'border-destructive/30 bg-destructive/8',
+        chip: 'bg-destructive/12 text-destructive',
+        title: 'Credential Mismatch',
+        line: 'The credential does not match the record on the Stellar ledger. Do not rely on it.',
     },
     'not-found': {
         icon: AlertCircle,

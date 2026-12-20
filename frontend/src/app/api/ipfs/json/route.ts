@@ -22,6 +22,16 @@ const IPFS_JSON_USER_QUOTA = {
     prefix: 'ipfs-json-user',
 } as const;
 
+// Per-institution quota (#89): multiple users in the same institution share
+// the project's Pinata budget, so a per-user limit alone can be bypassed by
+// rotating institution accounts. Falls back to the user id when membership
+// resolution is unavailable (see requireInstitutionRequest).
+const IPFS_JSON_INSTITUTION_QUOTA = {
+    windowSeconds: 60,
+    maxRequests: 30,
+    prefix: 'ipfs-json-institution',
+} as const;
+
 export async function POST(request: NextRequest) {
     const requestId = request.headers.get('x-request-id') || 'unknown';
     try {
@@ -46,14 +56,15 @@ export async function POST(request: NextRequest) {
             return userRateLimitResponse;
         }
 
-        const payload = await request.json().catch(() => null);
-        if (payload === null) {
-            return NextResponse.json(
-                { success: false, error: 'Invalid JSON body' },
-                { status: 400 },
-            );
+        const institutionRateLimitResponse = await enforceRateLimit(request, {
+            ...IPFS_JSON_INSTITUTION_QUOTA,
+            identifier: authCheck.institutionId ?? authCheck.userId,
+        });
+        if (institutionRateLimitResponse) {
+            return institutionRateLimitResponse;
         }
 
+        const payload = await request.json();
         const content = payload?.content;
         const validationError = validatePinataJson(content);
 

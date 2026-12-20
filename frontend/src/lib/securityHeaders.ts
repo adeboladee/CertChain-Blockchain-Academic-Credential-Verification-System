@@ -60,7 +60,9 @@ export function buildCspDirectives(nonce: string, isProduction: boolean): Record
             + '*.supabase.co '
             + 'https://horizon-testnet.stellar.org https://soroban-testnet.stellar.org '
             + 'https://horizon.stellar.org https://mainnet.sorobanrpc.com '
-            + 'https://gateway.pinata.cloud https://ipfs.io https://api.pinata.cloud',
+            + 'https://gateway.pinata.cloud https://ipfs.io https://api.pinata.cloud '
+            + 'wss://relay.walletconnect.org https://verify.walletconnect.org '
+            + 'https://pulse.walletconnect.org https://rpc.walletconnect.org',
         'frame-ancestors': "'none'",
         'form-action': "'self'",
         'base-uri': "'self'",

@@ -59,8 +59,29 @@ export interface E2eAdminInstitution {
     activeCredentialCount: number;
 }
 
+/**
+ * How the browser suite's stand-in wallet behaves (Issue #315).
+ *
+ * The default is a Freighter wallet that connects and signs. Setting these
+ * lets a spec drive the failure paths a real wallet produces, without an
+ * extension: a closed connect modal, a wallet that cannot sign messages, a
+ * declined signature.
+ */
+export interface E2eWalletBehavior {
+    /** Wallet ID the stand-in reports (e.g. `albedo` has no message signing). Default `freighter`. */
+    walletId?: string;
+    /** Address `connect()` returns when no wallet is restored on load. */
+    connectAddress?: string;
+    /** `rejected`: the user closed the connect modal. `error`: the wallet failed. */
+    connectError?: 'rejected' | 'error';
+    /** `rejected`: the user declined. `unsupported`: the wallet refused the operation. */
+    signMessageError?: 'rejected' | 'unsupported';
+}
+
 export interface E2eState {
     enabled?: boolean;
+    /** Stand-in wallet behaviour; see {@link E2eWalletBehavior}. */
+    wallet?: E2eWalletBehavior;
     session?: E2eSession | null;
     role?: RoleState;
     walletAddress?: string | null;

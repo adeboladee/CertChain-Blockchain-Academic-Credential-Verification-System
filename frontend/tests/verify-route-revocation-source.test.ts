@@ -89,6 +89,7 @@ describe('verify route revocation source', () => {
         expect(payload.credential.revoked).toBe(true);
         expect(payload.credential.revocationSource).toBe('issuer');
         expect(payload.verification.revocationSource).toBe('issuer');
+        expect(payload.verification.reasonCode).toBe('REVOKED');
     });
 
     it('reports a platform (owner override) revocation distinctly', async () => {
@@ -113,6 +114,7 @@ describe('verify route revocation source', () => {
         expect(payload.credential.revoked).toBe(false);
         expect(payload.credential.revocationSource).toBeNull();
         expect(payload.verification.revocationSource).toBeNull();
+        expect(payload.verification.reasonCode).toBe('VERIFIED');
     });
 
     it('falls back to null when a revoked credential has no recorded source', async () => {

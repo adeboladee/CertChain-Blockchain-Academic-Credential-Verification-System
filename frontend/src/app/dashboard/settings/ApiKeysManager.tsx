@@ -5,6 +5,14 @@ import { Key, Plus, Trash2, Copy, Check } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+} from '@/components/ui/dialog';
 import { safeGetSession } from '@/lib/supabase';
 
 type ApiKey = {
@@ -22,6 +30,8 @@ export function ApiKeysManager() {
     const [newKeyName, setNewKeyName] = useState('');
     const [createdCleartextKey, setCreatedCleartextKey] = useState<string | null>(null);
     const [copied, setCopied] = useState(false);
+    const [keyToRevoke, setKeyToRevoke] = useState<ApiKey | null>(null);
+    const [revoking, setRevoking] = useState(false);
 
     useEffect(() => {
         fetchKeys();
@@ -83,9 +93,11 @@ export function ApiKeysManager() {
         }
     };
 
-    const handleRevokeKey = async (id: string) => {
-        if (!confirm('Are you sure you want to revoke this API key? This action cannot be undone.')) return;
+    const handleRevokeKey = async () => {
+        if (!keyToRevoke) return;
+        const id = keyToRevoke.id;
 
+        setRevoking(true);
         try {
             const { data } = await safeGetSession();
             const token = data.session?.access_token;
@@ -101,13 +113,16 @@ export function ApiKeysManager() {
             });
 
             if (res.ok) {
-                setKeys(keys.map(k => k.id === id ? { ...k, revoked: true } : k));
+                setKeys(prev => prev.map(k => k.id === id ? { ...k, revoked: true } : k));
+                setKeyToRevoke(null);
                 toast.success('API key revoked');
             } else {
                 toast.error('Failed to revoke API key');
             }
         } catch {
             toast.error('An unexpected error occurred');
+        } finally {
+            setRevoking(false);
         }
     };
 
@@ -205,7 +220,8 @@ export function ApiKeysManager() {
                                         variant="ghost"
                                         size="sm"
                                         className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                                        onClick={() => handleRevokeKey(apiKey.id)}
+                                        aria-label={`Revoke API key ${apiKey.name}`}
+                                        onClick={() => setKeyToRevoke(apiKey)}
                                     >
                                         <Trash2 className="h-4 w-4" />
                                     </Button>
@@ -215,6 +231,40 @@ export function ApiKeysManager() {
                     </div>
                 )}
             </div>
+
+            <Dialog
+                open={keyToRevoke !== null}
+                onOpenChange={(open) => {
+                    if (!open && !revoking) setKeyToRevoke(null);
+                }}
+            >
+                <DialogContent>
+                    <DialogHeader>
+                        <DialogTitle>Revoke API key?</DialogTitle>
+                        <DialogDescription>
+                            <span className="font-medium text-foreground">{keyToRevoke?.name}</span>
+                            {' '}(<code className="font-mono">{keyToRevoke?.key_prefix}</code>) will stop working immediately.
+                            Any integration using it will fail verification requests. This cannot be undone.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <DialogFooter>
+                        <Button
+                            variant="outline"
+                            onClick={() => setKeyToRevoke(null)}
+                            disabled={revoking}
+                        >
+                            Cancel
+                        </Button>
+                        <Button
+                            variant="destructive"
+                            onClick={handleRevokeKey}
+                            disabled={revoking}
+                        >
+                            {revoking ? 'Revoking...' : 'Revoke key'}
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
         </Card>
     );
 }

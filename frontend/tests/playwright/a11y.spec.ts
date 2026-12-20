@@ -30,11 +30,67 @@ async function runAxe(page: Page) {
 /** Audits one route and reports violations against that route by name. */
 async function expectNoViolations(page: Page, path: string) {
     await page.goto(path);
+    await expectCurrentStateClean(page, path);
+}
+
+/**
+ * Audits the page as it is now, without navigating: for states reached by
+ * interacting (an error shown, a dialog open, a wallet connected).
+ */
+async function expectCurrentStateClean(page: Page, label: string) {
     const results = await runAxe(page);
     expect(
         results.violations,
-        `${path} violations: ${JSON.stringify(results.violations, null, 2)}`,
+        `${label} violations: ${JSON.stringify(results.violations, null, 2)}`,
     ).toEqual([]);
+}
+
+/** Signed out, no wallet connected: the state `/claim` and recovery start in. */
+function signedOutState(overrides: Parameters<typeof createE2eState>[0] = {}) {
+    return createE2eState({
+        session: null,
+        role: 'unknown',
+        walletAddress: null,
+        institution: undefined,
+        ...overrides,
+    });
+}
+
+const studentWallet = 'GBSVJNVIAGQEAK3WAAVGXSMT7BMLI4SHAJWKKMRCMJIYG7XESR4ANDZD';
+
+/** A roster with one student of each kind the table renders differently. */
+function rosterStudents() {
+    const now = new Date().toISOString();
+    return [
+        {
+            id: 'student-1',
+            name: 'Ada Lovelace',
+            email: 'ada@example.com',
+            studentRef: 'S-001',
+            walletAddress: studentWallet,
+            status: 'active',
+            hasAccount: true,
+            invitedAt: now,
+            inviteAcceptedAt: now,
+            claimedAt: null,
+            deactivatedAt: null,
+            createdAt: now,
+        },
+        {
+            id: 'student-2',
+            name: 'Grace Hopper',
+            email: 'grace@example.com',
+            studentRef: null,
+            walletAddress: null,
+            status: 'invited',
+            hasAccount: false,
+            invitedAt: now,
+            inviteAcceptedAt: null,
+            claimedAt: null,
+            deactivatedAt: null,
+            createdAt: now,
+        },
+    ];
 }
 
 function institutionState() {
@@ -117,6 +173,119 @@ test.describe('WCAG 2.1 AA accessibility audit', () => {
 
         await expectNoViolations(page, '/verify?token=1');
         await expectNoViolations(page, '/credentials/1');
+    });
+
+    // Issue #316: the high-risk forms and their error states.
+    test('wallet claim', async ({ page }) => {
+        await seedE2eState(page, signedOutState());
+        await page.route('**/api/claim/nonce', (route) =>
+            route.fulfill({
+                status: 500,
+                contentType: 'application/json',
+                body: JSON.stringify({ success: false, error: 'Failed to start the claim' }),
+            }),
+        );
+
+        // Disconnected: the Connect button and the explanation.
+        await expectNoViolations(page, '/claim');
+
+        // Connected: the email/password form and its requirement checklist.
+        await page.getByRole('button', { name: 'Connect wallet' }).click();
+        const submit = page.getByRole('button', { name: 'Sign and claim' });
+        await expect(submit).toBeVisible();
+        await expectCurrentStateClean(page, '/claim (connected)');
+
+        // A failed claim: the inline error alert.
+        await page.getByLabel('Email').fill('student@example.com');
+        await page.getByLabel('Choose a password').fill('Claimed1234');
+        await page.getByLabel('Confirm password').fill('Claimed1234');
+        await submit.click();
+        await expect(page.locator('form').getByRole('alert')).toHaveText('Failed to start the claim');
+        await expectCurrentStateClean(page, '/claim (error)');
+    });
+
+    test('account recovery', async ({ page }) => {
+        await seedE2eState(page, signedOutState());
+        let recoverStatus = 200;
+        await page.route('**/auth/v1/recover**', (route) =>
+            route.fulfill({
+                status: recoverStatus,
+                contentType: 'application/json',
+                body: JSON.stringify(
+                    recoverStatus === 200 ? {} : { code: recoverStatus, msg: 'Rate limit exceeded' },
+                ),
+            }),
+        );
+
+        await expectNoViolations(page, '/auth/forgot-password');
+        const email = page.getByLabel('Email');
+        const send = page.locator('form').getByRole('button');
+
+        // Sent: the confirmation status.
+        await email.fill('student@example.com');
+        await send.click();
+        await expect(page.getByRole('status')).toBeVisible();
+        await expectCurrentStateClean(page, '/auth/forgot-password (sent)');
+
+        // Refused: the error alert.
+        recoverStatus = 429;
+        await page.reload();
+        await page.getByLabel('Email').fill('student@example.com');
+        await page.locator('form').getByRole('button').click();
+        // Scoped to the form: Next's route announcer is also role="alert".
+        await expect(page.locator('form').getByRole('alert')).toBeVisible();
+        await expectCurrentStateClean(page, '/auth/forgot-password (error)');
+
+        // No recovery session: the expired-link state.
+        await expectNoViolations(page, '/auth/reset-password');
+        await expect(page.getByRole('button', { name: 'Request new reset link' })).toBeVisible();
+        await expectCurrentStateClean(page, '/auth/reset-password (expired link)');
+    });
+
+    test('password reset form', async ({ page }) => {
+        // A recovery session is what the emailed link establishes.
+        await seedE2eState(page, createE2eState({ role: 'student', institution: undefined }));
+
+        await page.goto('/auth/reset-password');
+        const newPassword = page.getByLabel('New password', { exact: true });
+        await expect(newPassword).toBeVisible();
+        await expectCurrentStateClean(page, '/auth/reset-password (form)');
+
+        // Mismatched passwords: the inline validation alert.
+        await newPassword.fill('Claimed1234');
+        await page.getByLabel(/confirm/i).fill('Different1234');
+        await page.locator('form').getByRole('button', { name: /password/i }).click();
+        await expect(page.locator('form').getByRole('alert')).toHaveText('Passwords do not match.');
+        await expectCurrentStateClean(page, '/auth/reset-password (mismatch)');
+    });
+
+    test('institution students and settings', async ({ page }) => {
+        await seedE2eState(page, institutionState());
+        await installE2eRoutes(page);
+        await page.route('**/api/institution/students**', (route) =>
+            route.fulfill({
+                status: 200,
+                contentType: 'application/json',
+                body: JSON.stringify({ success: true, students: rosterStudents() }),
+            }),
+        );
+
+        await page.goto('/dashboard/students');
+        await expect(page.getByText('Grace Hopper')).toBeVisible();
+        await expectCurrentStateClean(page, '/dashboard/students');
+
+        await page.getByRole('button', { name: 'Add student' }).click();
+        await expect(page.getByRole('dialog', { name: 'Add student' })).toBeVisible();
+        await expectCurrentStateClean(page, '/dashboard/students (add dialog)');
+
+        await page.goto('/dashboard/settings');
+        await expect(page.getByRole('heading', { name: 'Delete my account' })).toBeVisible();
+        await expectCurrentStateClean(page, '/dashboard/settings');
+
+        // The irreversible-action confirmation is the riskiest control here.
+        await page.getByRole('button', { name: 'Delete my account' }).click();
+        await expect(page.getByLabel(/Type DELETE to confirm/)).toBeVisible();
+        await expectCurrentStateClean(page, '/dashboard/settings (delete confirmation)');
     });
 
     test('admin console, including the wallet gate', async ({ page }) => {

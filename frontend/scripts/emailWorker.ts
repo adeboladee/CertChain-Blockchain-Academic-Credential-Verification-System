@@ -94,10 +94,15 @@ async function runWorker() {
                 if (success) {
                     await supabase
                         .from('jobs')
-                        .update({ status: 'completed', updated_at: new Date().toISOString() })
+                        .update({
+                            status: 'completed',
+                            updated_at: new Date().toISOString(),
+                            locked_at: null,
+                            locked_by: null,
+                        })
                         .eq('id', job.id);
                 } else {
-                    const attempts = job.attempts + 1;
+                    const attempts = job.attempts;
                     const status = attempts >= job.max_attempts ? 'failed' : 'pending';
                     await supabase
                         .from('jobs')

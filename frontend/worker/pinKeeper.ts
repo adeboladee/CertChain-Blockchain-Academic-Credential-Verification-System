@@ -40,9 +40,12 @@ function addSummary(total: PinSweepSummary, next: PinSweepSummary): PinSweepSumm
     return {
         checked: total.checked + next.checked,
         healthy: total.healthy + next.healthy,
+        redundant: total.redundant + next.redundant,
+        degraded: total.degraded + next.degraded,
         repaired: total.repaired + next.repaired,
         stillFailing: total.stillFailing + next.stillFailing,
         erasedSkipped: total.erasedSkipped + next.erasedSkipped,
+        degradedCredentialIds: [...total.degradedCredentialIds, ...next.degradedCredentialIds],
         criticalCredentialIds: [...total.criticalCredentialIds, ...next.criticalCredentialIds],
         updates: [], // not needed once summed across passes; keep memory bounded
     };
@@ -66,9 +69,12 @@ async function main(): Promise<void> {
     let total: PinSweepSummary = {
         checked: 0,
         healthy: 0,
+        redundant: 0,
+        degraded: 0,
         repaired: 0,
         stillFailing: 0,
         erasedSkipped: 0,
+        degradedCredentialIds: [],
         criticalCredentialIds: [],
         updates: [],
     };
@@ -83,7 +89,11 @@ async function main(): Promise<void> {
 
         console.log(
             `[pin-keeper] pass ${pass + 1}: checked=${summary.checked} healthy=${summary.healthy} ` +
+                `redundant=${summary.redundant} degraded=${summary.degraded} ` +
                 `repaired=${summary.repaired} stillFailing=${summary.stillFailing} erasedSkipped=${summary.erasedSkipped}` +
+                (summary.degradedCredentialIds.length > 0
+                    ? ` DEGRADED(missing secondary pin)=${summary.degradedCredentialIds.join(',')}`
+                    : '') +
                 (summary.criticalCredentialIds.length > 0
                     ? ` CRITICAL(zero healthy pins)=${summary.criticalCredentialIds.join(',')}`
                     : ''),
@@ -91,14 +101,26 @@ async function main(): Promise<void> {
     }
 
     console.log(
-        `[pin-keeper] done — checked=${total.checked} healthy=${total.healthy} repaired=${total.repaired} ` +
+        `[pin-keeper] done — checked=${total.checked} healthy=${total.healthy} redundant=${total.redundant} ` +
+            `degraded=${total.degraded} repaired=${total.repaired} ` +
             `stillFailing=${total.stillFailing} erasedSkipped=${total.erasedSkipped} ` +
-            `critical=${total.criticalCredentialIds.length}`,
+            `degraded=${total.degradedCredentialIds.length} critical=${total.criticalCredentialIds.length}`,
     );
+
+    if (total.degradedCredentialIds.length > 0) {
+        console.warn(
+            `[pin-keeper] WARNING: ${total.degradedCredentialIds.length} credential(s) have degraded redundancy ` +
+                `(secondary pin missing, single-provider only): ${total.degradedCredentialIds.join(',')}`,
+        );
+    }
 
     if (total.criticalCredentialIds.length > 0) {
         // Non-zero exit so cron/CI surfaces this run as a failure — these
         // credentials have zero healthy pins and are currently unretrievable.
+        process.exitCode = 1;
+    } else if (total.degradedCredentialIds.length > 0) {
+        // Degraded redundancy is not an outage, but it should still surface in
+        // cron/CI output so single-provider credentials don't go unnoticed.
         process.exitCode = 1;
     }
 }

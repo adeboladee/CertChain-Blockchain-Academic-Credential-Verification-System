@@ -80,10 +80,22 @@ contracts/
 
 ```bash
 cd contracts
-cargo build --target wasm32v1-none --release
+make build        # stellar contract build + optimize; needs stellar-cli 25.2+
+make wasm-path    # prints the artifact path
 ```
 
-**Output**: `target/wasm32v1-none/release/acredia_stellar.wasm`
+**Output**: `target/wasm32v1-none/release/certchain_stellar.wasm`. The Makefile derives
+this name from the crate name in `Cargo.toml`, and `make check-wasm` fails if the file is
+missing, so deploy targets never point at a stale artifact. soroban-sdk 29 refuses a plain
+`cargo build` for wasm; build through the Stellar CLI.
+
+### Storage versions (forward compatibility)
+
+`migrate` only moves storage forward. State stamped with a version newer than this binary's
+`CURRENT_STORAGE_VERSION` is refused with `UnsupportedStorageVersion` (#18): nothing is
+rewritten and no `migrated` event is emitted. Reads keep working, so a rollback to an older
+binary can still serve data, but it will not migrate. Migrating at the current version is a
+no-op.
 
 ### Run Tests
 
@@ -124,7 +136,7 @@ cargo build --target wasm32v1-none --release
 
 ```bash
 soroban contract deploy \
-  --wasm target/wasm32v1-none/release/acredia_stellar.wasm \
+  --wasm target/wasm32v1-none/release/certchain_stellar.wasm \
   --source admin \
   --network testnet
 ```
@@ -199,7 +211,7 @@ cargo build --target wasm32v1-none --release
 
 # Deploy to Stellar Mainnet
 soroban contract deploy \
-  --wasm target/wasm32v1-none/release/acredia_stellar.wasm \
+  --wasm target/wasm32v1-none/release/certchain_stellar.wasm \
   --source admin \
   --network public
 ```
@@ -418,6 +430,15 @@ To upgrade the contract WASM:
      migrate
    ```
 
+   **Migrations are forward-only.** `migrate` moves storage from any older
+   schema version up to the version this binary implements
+   (`CURRENT_STORAGE_VERSION`, currently `2`) and is a no-op when already
+   current. If the stored version is *newer* than the binary (for example an
+   older WASM re-deployed over state written by a newer one), `migrate` fails
+   with `UnsupportedStorageVersion` (error code `18`) and leaves the state
+   untouched. To roll back, deploy a binary that understands the stored
+   version rather than downgrading the data.
+
 ## Storage Archival & TTL Strategy
 
 Soroban persistent storage entries have a finite TTL (Time-To-Live) measured in ledgers. Entries whose TTL expires are **archived** and become inaccessible until restored. For a credential platform this is a correctness failure — `verify_credential` would silently return `None` for a legitimately issued credential.
@@ -524,7 +545,7 @@ usable; everything else assumes `initialize` has already succeeded.
 | `NotInitialized` | 7 | Any owner-gated or state-reading call made before `initialize` has succeeded | `get_owner`, `get_pending_owner`, `is_authorized_issuer`, `total_credentials`, and (via `read_owner`) every owner-gated entrypoint |
 | `SameOwner` | 8 | `transfer_owner` called with the current owner's own address | `transfer_owner` |
 | `NoPendingOwner` | 9 | `accept_owner` called with no transfer in progress | `accept_owner` |
-| `ContractPaused` | 10 | State-changing call attempted while the contract is paused | `issue_credential`, `revoke_credential`, `admin_revoke_credential` |
+| `ContractPaused` | 10 | State-changing call attempted while the contract is paused | `issue_credential`, `batch_issue_credential`, `revoke_credential`, `admin_revoke_credential`, `authorize_issuer`, `revoke_issuer`, `set_issuer_profile`, `transfer_owner`, `accept_owner`, `propose_upgrade`, `cancel_upgrade`, `upgrade`, `migrate` |
 
 Beyond `ContractError`, calls can also fail at the host level with an authorization error (no
 matching `require_auth`) before ever reaching contract logic — this is not a `ContractError`

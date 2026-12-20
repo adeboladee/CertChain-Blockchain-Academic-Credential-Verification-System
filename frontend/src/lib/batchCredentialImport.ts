@@ -22,6 +22,12 @@ const REQUIRED_CSV_COLUMNS: Array<(typeof CSV_TEMPLATE_COLUMNS)[number]> = [
     'issueDate',
 ];
 
+/** Maximum rows accepted by the browser and batch-issuance service. */
+export const MAX_CREDENTIAL_IMPORT_ROWS = 1000;
+
+/** Maximum UTF-8 bytes accepted for a credential CSV upload. */
+export const MAX_CREDENTIAL_IMPORT_BYTES = 5 * 1024 * 1024;
+
 // Matches ACHIEVEMENT_TYPE_BY_CREDENTIAL_TYPE in verifiableCredential.ts and
 // the <SelectItem> options in CredentialUploadFormSections.tsx.
 export const KNOWN_CREDENTIAL_TYPES = [
@@ -33,6 +39,23 @@ export const KNOWN_CREDENTIAL_TYPES = [
 ] as const;
 
 const EVIDENCE_URL_PATTERN = /^(https?:\/\/|ipfs:\/\/)/i;
+
+/**
+ * Rejects a CSV upload by name and size before the file is read into memory.
+ * Returns a user-facing message, or null when the file may be read.
+ */
+export function validateCsvFile(
+    file: { name: string; size: number },
+    maxBytes = MAX_CREDENTIAL_IMPORT_BYTES,
+): string | null {
+    if (!/\.csv$/i.test(file.name)) {
+        return 'Only .csv files can be imported.';
+    }
+    if (file.size > maxBytes) {
+        return `This file is ${file.size} bytes; the limit is ${maxBytes} bytes.`;
+    }
+    return null;
+}
 
 export interface CsvCredentialRow {
     /** 1-based data row number (excludes the header row), shown to the user. */
@@ -59,15 +82,23 @@ function cell(record: Record<string, string>, key: string): string {
 }
 
 export function parseCredentialCsv(fileText: string): CsvParseResult {
+    const parseErrors: string[] = [];
+    const byteLength = new TextEncoder().encode(fileText).byteLength;
+    if (byteLength > MAX_CREDENTIAL_IMPORT_BYTES) {
+        parseErrors.push(
+            `This file is ${byteLength} bytes; the limit is ${MAX_CREDENTIAL_IMPORT_BYTES} bytes.`,
+        );
+    }
+
     const parsed = Papa.parse<Record<string, string>>(fileText, {
         header: true,
         skipEmptyLines: true,
         transformHeader: (header) => header.trim(),
     });
 
-    const parseErrors: string[] = parsed.errors.map(
+    parseErrors.push(...parsed.errors.map(
         (err) => `Row ${(err.row ?? 0) + 2}: ${err.message}`,
-    );
+    ));
 
     const fields = parsed.meta.fields ?? [];
     const missingColumns = REQUIRED_CSV_COLUMNS.filter((col) => !fields.includes(col));
@@ -90,6 +121,12 @@ export function parseCredentialCsv(fileText: string): CsvParseResult {
         issueDate: cell(record, 'issueDate'),
         evidenceUrl: cell(record, 'evidenceUrl') || undefined,
     }));
+
+    if (rows.length > MAX_CREDENTIAL_IMPORT_ROWS) {
+        parseErrors.push(
+            `This file has ${rows.length} rows; the limit is ${MAX_CREDENTIAL_IMPORT_ROWS} per import. Split it into smaller files.`,
+        );
+    }
 
     return { rows, parseErrors };
 }
@@ -158,6 +195,27 @@ export function chunkRows<T>(rows: T[], chunkSize: number = MAX_BATCH_CHUNK_SIZE
         chunks.push(rows.slice(i, i + chunkSize));
     }
     return chunks;
+}
+
+/**
+ * A synchronous single-flight latch for batch submission. React state
+ * (`isBusy`) is only visible after a re-render, so a second click that lands
+ * before that re-render would still pass a state check. Holding a latch
+ * outside React state closes that window: `acquire()` is true for exactly one
+ * caller until `release()` is called.
+ */
+export function createInFlightGuard() {
+    let held = false;
+    return {
+        acquire(): boolean {
+            if (held) return false;
+            held = true;
+            return true;
+        },
+        release(): void {
+            held = false;
+        },
+    };
 }
 
 export function buildCsvTemplateString(): string {

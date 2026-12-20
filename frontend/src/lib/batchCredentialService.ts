@@ -11,7 +11,7 @@ import { buildAcrediaVerifiableCredential, type AcrediaVerifiableCredential } fr
 import { validateVerifiableCredential } from './schemas';
 import { runtimeConfig } from './runtimeConfig';
 import { captureException } from './debug';
-import { chunkRows, MAX_BATCH_CHUNK_SIZE, validateCsvRows, type CsvCredentialRow } from './batchCredentialImport';
+import { chunkRows, MAX_BATCH_CHUNK_SIZE, MAX_CREDENTIAL_IMPORT_ROWS, validateCsvRows, type CsvCredentialRow } from './batchCredentialImport';
 import type { StellarSigner } from './stellarSigner';
 
 export interface BatchIssuanceContext {
@@ -209,6 +209,12 @@ export async function issueBatchCredentials(
     context: BatchIssuanceContext,
     onProgress?: (progress: BatchIssuanceProgress) => void,
 ): Promise<BatchIssuanceSummary> {
+    if (rows.length > MAX_CREDENTIAL_IMPORT_ROWS) {
+        throw new Error(
+            `Batch has ${rows.length} rows; the limit is ${MAX_CREDENTIAL_IMPORT_ROWS} per import.`,
+        );
+    }
+
     const reports: BatchIssuanceRowReport[] = [];
 
     onProgress?.({ phase: 'validating', processedRows: 0, totalRows: rows.length, currentChunk: 0, totalChunks: 0 });

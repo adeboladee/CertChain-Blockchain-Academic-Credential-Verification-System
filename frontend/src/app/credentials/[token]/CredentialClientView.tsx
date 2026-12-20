@@ -10,6 +10,7 @@ import {
 import { Card } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { getE2eState } from '@/lib/e2e';
+import { getVerificationErrorMessage } from '@/lib/verificationCodes';
 import { AlertCircle } from 'lucide-react';
 
 interface CredentialClientViewProps {
@@ -58,7 +59,7 @@ export function CredentialClientView({ token }: CredentialClientViewProps) {
                 const data = await res.json();
 
                 if (!res.ok || !data?.success || !data?.credential) {
-                    throw new Error(data?.error || 'Credential not found.');
+                    throw new Error(getVerificationErrorMessage(data?.code, data?.error));
                 }
 
                 const c = data.credential;

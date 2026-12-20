@@ -88,5 +88,65 @@ describe('database migration policy model', () => {
         expect(handoverMigration).toContain('CREATE POLICY "Admin can view admin audit logs"');
         expect(handoverMigration).toContain('CREATE POLICY "Institution members can view colleagues"');
     });
+
+    it('keeps every supported admin audit action accepted by the latest constraint and SQL insert test', () => {
+        const actions = [
+            'poc_handover',
+            'generate_recovery_link',
+            'generate_invite_link',
+            'regenerate_invite_link',
+            'deactivate_account',
+            'update_institution',
+            'create_institution',
+            'accept_invite',
+            'triage_self_signup',
+            'create_student',
+            'update_student',
+            'deactivate_student',
+            'reactivate_student',
+            'bulk_import_students',
+            'generate_student_invite',
+            'claim_wallet_attempt',
+            'claim_wallet_success',
+            'link_institution_wallet',
+        ];
+        const migration = readSql(
+            'supabase',
+            'migrations',
+            '20261218000000_admin_audit_action_vocabulary.sql',
+        );
+        const sqlInsertTest = readSql('supabase', 'tests', 'admin_audit_logs_actions.sql');
+        const allowedActions = migration.match(
+            /ADD CONSTRAINT admin_audit_logs_action_check CHECK \(\s*action IN \(([\s\S]*?)\)\s*\)/,
+        )?.[1];
+        const constraintActions = [...(allowedActions ?? '').matchAll(/'([^']+)'/g)]
+            .map(([, action]) => action)
+            .sort();
+        const insertedActions = [...sqlInsertTest.matchAll(/^\s*\('([^']+)'\)[,;]?$/gm)]
+            .map(([, action]) => action)
+            .sort();
+
+        expect(allowedActions).toBeDefined();
+        expect(constraintActions).toEqual([...actions].sort());
+        expect(insertedActions).toEqual([...actions].sort());
+    });
+
+    it('defines the TTL keeper run-log contract consumed by cron and admin stats', () => {
+        const migration = readSql(
+            'supabase',
+            'migrations',
+            '20261126000000_ttl_keeper_run_log.sql',
+        );
+
+        expect(migration).toContain('CREATE TABLE IF NOT EXISTS public.cron_run_log');
+        expect(migration).toContain('job_name TEXT NOT NULL');
+        expect(migration).toContain('run_id UUID NOT NULL');
+        expect(migration).toContain("status IN ('succeeded', 'partial', 'failed')");
+        expect(migration).toContain('summary JSONB NOT NULL');
+        expect(migration).toContain('completed_at TIMESTAMPTZ NOT NULL');
+        expect(migration).toContain('PRIMARY KEY (job_name, run_id)');
+        expect(migration).toContain('ENABLE ROW LEVEL SECURITY');
+        expect(migration).toContain('USING (public.is_admin())');
+    });
 });
 

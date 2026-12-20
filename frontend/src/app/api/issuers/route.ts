@@ -20,7 +20,8 @@ export const dynamic = 'force-dynamic';
  *     name: string;
  *     wallet_address: string | null;
  *     authorization_tx_hash: string | null;
- *     verified_at: string;          // ISO timestamp (created_at of institution row)
+ *     created_at: string;           // ISO timestamp the institution row was created (signup time,
+ *                                   // NOT verification/authorization time; no such timestamp is stored)
  *   }>
  * }
  */
@@ -72,7 +73,7 @@ export async function GET(request: NextRequest) {
             name: row.name,
             wallet_address: row.wallet_address,
             authorization_tx_hash: row.authorization_tx_hash,
-            verified_at: row.created_at,
+            created_at: row.created_at,
         }),
     );
 

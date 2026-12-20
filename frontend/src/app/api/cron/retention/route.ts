@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServiceRoleClient } from '@/lib/serverAuth';
 import { authorizeCronRequest } from '@/lib/cronAuth';
-import { captureException, structuredLog } from '@/lib/debug';
+import { captureException, recordMetric, structuredLog } from '@/lib/debug';
 
 export const dynamic = 'force-dynamic';
 
 interface RetentionPurgeResult {
-    status: 'succeeded' | 'failed';
-    runId: string;
+    status: 'succeeded' | 'failed' | 'skipped';
+    runId?: string;
+    reason?: string;
     rowsDeleted?: number;
     verificationLogs?: number;
     contactMessages?: number;
@@ -20,8 +21,7 @@ interface RetentionPurgeResult {
  * published at /legal/privacy.
  *
  * Scheduled by Vercel Cron (see `vercel.json`) at 03:00 UTC. The database
- * function it calls is the same one pg_cron runs where that extension is
- * available, so both schedulers produce identical, recorded outcomes.
+ * function uses an advisory lock to make overlapping invocations harmless.
  *
  * GET, because that is the method Vercel Cron issues.
  */
@@ -48,14 +48,36 @@ export async function GET(request: NextRequest) {
 
         // The SQL function records its own failure and returns it rather than
         // raising — re-raising would roll the failure record back. Surface it
-        // as a 500 so the scheduler reports the run as failed.
+        // as a 500 so the scheduler reports the run as failed, and emit an
+        // alert through the observability pipeline.
+        if (result?.status === 'skipped') {
+            structuredLog('WARN', 'Retention purge skipped because another run is active', requestId, {
+                reason: result.reason,
+            });
+            await recordMetric('retention_cron.skipped', 1, {
+                requestId,
+                reason: result.reason ?? 'already_running',
+            });
+            return NextResponse.json({ success: true, skipped: true, reason: result.reason });
+        }
+
         if (!result || result.status !== 'succeeded') {
+            const errorMessage = result?.error ?? 'Retention purge failed';
             structuredLog('ERROR', 'Retention purge failed', requestId, {
                 runId: result?.runId,
                 error: result?.error,
             });
+            await captureException(new Error(errorMessage), {
+                requestId,
+                context: 'GET /api/cron/retention',
+                runId: result?.runId,
+            });
+            await recordMetric('retention_cron.failed', 1, {
+                requestId,
+                runId: result?.runId,
+            });
             return NextResponse.json(
-                { success: false, error: result?.error ?? 'Retention purge failed' },
+                { success: false, error: errorMessage },
                 { status: 500 },
             );
         }
@@ -66,6 +88,12 @@ export async function GET(request: NextRequest) {
             verificationLogs: result.verificationLogs,
             contactMessages: result.contactMessages,
             durationMs: result.durationMs,
+        });
+        await recordMetric('retention_cron.succeeded', 1, {
+            requestId,
+            runId: result.runId,
+            rowsDeleted: result.rowsDeleted ?? 0,
+            verificationLogs: result.verificationLogs ?? 0,
         });
 
         return NextResponse.json({
@@ -79,7 +107,8 @@ export async function GET(request: NextRequest) {
             durationMs: result.durationMs ?? null,
         });
     } catch (error) {
-        captureException(error, { requestId, context: 'GET /api/cron/retention' });
+        await captureException(error, { requestId, context: 'GET /api/cron/retention' });
+        await recordMetric('retention_cron.failed', 1, { requestId });
         return NextResponse.json(
             { success: false, error: 'Retention purge could not be started' },
             { status: 500 },
