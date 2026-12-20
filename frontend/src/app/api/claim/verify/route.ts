@@ -199,7 +199,7 @@ export async function POST(request: NextRequest) {
 
         const authUserId = created.user.id;
 
-        await supabase.from('profiles').upsert(
+        const { error: profileError } = await supabase.from('profiles').upsert(
             {
                 id: authUserId,
                 email: normalizedEmail,
@@ -208,6 +208,19 @@ export async function POST(request: NextRequest) {
             },
             { onConflict: 'id' },
         );
+
+        if (profileError) {
+            // Partial persistence must never be reported as success. Roll back
+            // the auth user so a retry does not strand an unusable account.
+            structuredLog('ERROR', 'Claim profile upsert failed', requestId, { error: profileError });
+            captureException(profileError);
+            await supabase.auth.admin.deleteUser(authUserId);
+            await audit('claim_wallet_attempt', 'profile_write_failed');
+            return NextResponse.json(
+                { success: false, error: 'Failed to complete the claim' },
+                { status: 500 },
+            );
+        }
 
         // 7. Attach to the existing student record rather than duplicating it,
         //    so an institution-provisioned student keeps their roster identity,
@@ -268,11 +281,28 @@ export async function POST(request: NextRequest) {
 
         // Backfill the credential's student_id where issuance only ever knew a
         // wallet address, so the student's dashboard can find it.
-        await supabase
+        const { error: backfillError } = await supabase
             .from('credentials')
             .update({ student_id: studentId })
             .eq('student_wallet_address', walletAddress)
             .is('student_id', null);
+
+        if (backfillError) {
+            // Credentials left unlinked would give the student an empty
+            // dashboard. Roll back the newly created student and auth user so
+            // the claim can be retried atomically.
+            structuredLog('ERROR', 'Claim credential backfill failed', requestId, { error: backfillError });
+            captureException(backfillError);
+            if (!existingStudent) {
+                await supabase.from('students').delete().eq('id', studentId);
+            }
+            await supabase.auth.admin.deleteUser(authUserId);
+            await audit('claim_wallet_attempt', 'backfill_failed');
+            return NextResponse.json(
+                { success: false, error: 'Failed to complete the claim' },
+                { status: 500 },
+            );
+        }
 
         await audit('claim_wallet_success', 'claimed', {
             studentId,
