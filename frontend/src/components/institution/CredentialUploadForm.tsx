@@ -303,8 +303,13 @@ export function CredentialUploadForm({
 
                 {/* Submit Button */}
                 <div className="pt-4">
+                    <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+                        {progressStep
+                            ? `Issuance step: ${progressSteps.find((s) => s.key === progressStep)?.label ?? progressStep}${isSubmitting ? ' (in progress)' : ''}`
+                            : ''}
+                    </p>
                     {progressStep && (
-                        <div className="mb-4 grid grid-cols-2 gap-2 md:grid-cols-4">
+                        <ol className="mb-4 grid grid-cols-2 gap-2 md:grid-cols-4" aria-label="Issuance progress">
                             {progressSteps.map((step, index) => {
                                 const activeIndex = progressSteps.findIndex(
                                     (item) => item.key === progressStep,
@@ -313,24 +318,24 @@ export function CredentialUploadForm({
                                 const isActive = progressStep === step.key;
 
                                 return (
-                                    <div
+                                    <li
                                         key={step.key}
+                                        aria-current={isActive ? 'step' : undefined}
                                         className={`rounded-lg border p-2 text-xs font-medium ${
                                             isComplete || isActive
                                                 ? 'border-primary/25 bg-primary/8 text-primary'
                                                 : 'border-border bg-secondary text-muted-foreground'
                                         }`}
                                     >
-                                        {isComplete
-                                            ? 'Done '
-                                            : isActive && isSubmitting
-                                              ? '* '
-                                              : ''}
+                                        <span className="sr-only">
+                                            {isComplete ? 'Completed: ' : isActive ? 'Current step: ' : 'Upcoming: '}
+                                        </span>
                                         {step.label}
-                                    </div>
+                                        {isComplete && <span className="sr-only"> — done</span>}
+                                    </li>
                                 );
                             })}
-                        </div>
+                        </ol>
                     )}
                     <Button
                         type="submit"
