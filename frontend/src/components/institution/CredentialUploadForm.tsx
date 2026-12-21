@@ -347,6 +347,8 @@ export function CredentialUploadForm({
                                 <Loader2 className="mr-2 h-5 w-5 animate-spin" />
                                 Issuing Credential...
                             </>
+                        ) : !signer ? (
+                            'Connect your wallet to issue'
                         ) : (
                             'Issue Credential'
                         )}
