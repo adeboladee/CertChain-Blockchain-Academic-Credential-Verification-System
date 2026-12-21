@@ -97,6 +97,34 @@ function labelFor(button: Element): string | null {
 }
 
 /**
+ * Ordered fallback labels for header icon controls. When a kit upgrade redraws
+ * an icon path, path matching fails; this keeps the buttons named instead of
+ * silently dropping the accessible name. Order follows the kit header
+ * (close, help/back) and is documented for kit upgrades.
+ */
+const FALLBACK_HEADER_LABELS = [
+    'Close wallet selection',
+    'Help with connecting a wallet',
+    'Back',
+] as const;
+
+function labelForWithFallback(button: Element): string | null {
+    const matched = labelFor(button);
+    if (matched) return matched;
+    const header = button.closest('header');
+    if (!header) return null;
+
+    const siblings = Array.from(header.querySelectorAll('button'));
+    const index = siblings.indexOf(button);
+    const fallback = FALLBACK_HEADER_LABELS[index];
+    if (!fallback) return null;
+
+    // Traceable so a review can see the kit drift instead of hiding it.
+    button.setAttribute('data-certchain-a11y-fallback', 'path-mismatch');
+    return fallback;
+}
+
+/**
  * Adds an accessible name to every unlabelled icon button inside the modal.
  *
  * Idempotent, and never overwrites a name the kit may add in a future
@@ -114,7 +142,7 @@ export function labelModalIconButtons(root: ParentNode): number {
 
         if (hasName) continue;
 
-        const label = labelFor(button);
+        const label = labelForWithFallback(button);
         if (!label) continue;
 
         button.setAttribute('aria-label', label);
@@ -258,3 +286,17 @@ export function __resetModalA11yForTests(): void {
     observer?.disconnect();
     observer = null;
 }
+
+/**
+ * Pin for the kit version these icon paths were measured against. A kit
+ * upgrade must refresh the fixture and re-run the contract test below.
+ */
+export const PINNED_WALLET_KIT_VERSION = '2.7.0';
+
+/** Documentation for kit upgrades. */
+export const WALLET_KIT_A11Y_UPGRADE_STEPS = [
+  'Open the wallet modal and record each header icon button SVG path data.',
+  'Update ICON_LABELS path prefixes (and FALLBACK_HEADER_LABELS order) in this file.',
+  'Refresh frontend/src/lib/wallet/__fixtures__/kit-icon-paths.json.',
+  'Run the contract test; it fails on an unexpected kit markup change.',
+] as const;
