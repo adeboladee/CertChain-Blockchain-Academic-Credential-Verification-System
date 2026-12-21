@@ -39,10 +39,10 @@ export interface CredentialData {
 }
 
 /**
- * Credential metadata is modeled as a W3C Verifiable Credential / Open
- * Badges 3.0 JSON-LD document (see verifiableCredential.ts). This alias is
- * kept so existing imports of `CredentialMetadata` from this module keep
- * working.
+- Credential metadata is modeled as a W3C Verifiable Credential / Open
+- Badges 3.0 JSON-LD document (see verifiableCredential.ts). This alias is
+- kept so existing imports of `CredentialMetadata` from this module keep
+- working.
  */
 export type CredentialMetadata = AcrediaVerifiableCredential;
 
@@ -368,6 +368,17 @@ export interface PaginatedResult {
   totalPages: number;
 }
 
+/**
+ * Builds a quoted PostgREST `ilike` pattern so filter delimiters (`,`, `(`, `)`)
+ * and backslashes in user search input are treated as literals inside `.or(...)`.
+ */
+export function buildPostgrestIlikePattern(rawSearch: string): string {
+  const escaped = rawSearch
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"');
+  return `"%${escaped}%"`;
+}
+
 export async function getInstitutionCredentialsPaginated(
   institutionId: string,
   pagination: PaginationParams,
@@ -392,12 +403,12 @@ export async function getInstitutionCredentialsPaginated(
     query = query.lte('issued_at', filters.dateTo + 'T23:59:59Z');
   }
   if (filters.search?.trim()) {
-    const term = filters.search.trim();
+    const pattern = buildPostgrestIlikePattern(filters.search.trim());
     query = query.or(
-      `token_id.ilike.%${term}%,` +
-      `metadata->credentialData->>studentName.ilike.%${term}%,` +
-      `metadata->credentialData->>degree.ilike.%${term}%,` +
-      `metadata->credentialData->>credentialType.ilike.%${term}%`
+      `token_id.ilike.${pattern},` +
+      `metadata->credentialData->>studentName.ilike.${pattern},` +
+      `metadata->credentialData->>degree.ilike.${pattern},` +
+      `metadata->credentialData->>credentialType.ilike.${pattern}`
     );
   }
 
@@ -439,12 +450,12 @@ export async function getStudentCredentialsPaginated(
     query = query.lte('issued_at', filters.dateTo + 'T23:59:59Z');
   }
   if (filters.search?.trim()) {
-    const term = filters.search.trim();
+    const pattern = buildPostgrestIlikePattern(filters.search.trim());
     query = query.or(
-      `metadata->credentialData->>institutionName.ilike.%${term}%,` +
-      `metadata->credentialData->>credentialType.ilike.%${term}%,` +
-      `metadata->credentialData->>degree.ilike.%${term}%,` +
-      `token_id.ilike.%${term}%`
+      `metadata->credentialData->>institutionName.ilike.${pattern},` +
+      `metadata->credentialData->>credentialType.ilike.${pattern},` +
+      `metadata->credentialData->>degree.ilike.${pattern},` +
+      `token_id.ilike.${pattern}`
     );
   }
 
