@@ -23,6 +23,17 @@ const STUDENTS_WRITE_RATE_LIMIT = {
 
 const PAGE_SIZE = 50;
 
+/**
+ * Escapes a user-supplied term for a PostgREST `ilike` pattern embedded in an
+ * `or(...)` filter. PostgreSQL uses backslash as the default LIKE escape
+ * character, so wildcard characters must be prefixed with it to match
+ * literally. Commas and parentheses remain neutralized because they delimit
+ * the surrounding PostgREST filter expression.
+ */
+function escapeStudentSearch(search: string): string {
+    return search.replace(/[\\%_]/g, '\\$&').replace(/[,()]/g, ' ').trim();
+}
+
 const studentInputSchema = z.object({
     name: z.string().trim().min(2, 'Name must be at least 2 characters').max(200),
     email: z.string().trim().email('Invalid email address').max(254),
@@ -158,7 +169,7 @@ export async function GET(request: NextRequest) {
         if (search) {
             // Escape PostgREST's `or` delimiters so a search term can never
             // break out of the filter expression it is embedded in.
-            const safe = search.replace(/[,()\\]/g, ' ').trim();
+            const safe = escapeStudentSearch(search);
             if (safe) {
                 query = query.or(
                     `name.ilike.%${safe}%,email.ilike.%${safe}%,student_ref.ilike.%${safe}%,wallet_address.ilike.%${safe}%`,

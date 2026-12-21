@@ -140,9 +140,7 @@ export async function POST(
             return NextResponse.json(
                 {
                     success: false,
-                    error:
-                        linkError?.message ||
-                        'Failed to generate recovery link. Ensure the user exists in authentication.',
+                    error: 'Failed to generate link',
                 },
                 { status: 500 },
             );
@@ -220,8 +218,6 @@ export async function POST(
             link: actionLink,
             type: linkType,
             email: institution.email,
-            expiresInHours: linkType === 'invite' ? INVITE_TTL_DAYS * 24 : 24,
-            inviteExpiresAt,
             message: `Single-use ${linkType} link generated. Any previously generated link has been invalidated.`,
         });
     } catch (error) {

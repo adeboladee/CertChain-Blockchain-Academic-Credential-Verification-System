@@ -278,9 +278,12 @@ async function loadKit(): Promise<Kit> {
     return StellarWalletsKit;
 }
 
-/** Loads and initialises the kit, at most once per page. */
+/** Share pending and successful loads, but let the next caller retry a failure. */
 function kit(): Promise<Kit> {
-    kitPromise ??= loadKit();
+    kitPromise ??= loadKit().catch((error: unknown) => {
+        kitPromise = null;
+        throw error;
+    });
     return kitPromise;
 }
 

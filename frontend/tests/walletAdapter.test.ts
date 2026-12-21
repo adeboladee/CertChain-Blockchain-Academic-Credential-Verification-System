@@ -549,6 +549,20 @@ describe('network selection', () => {
 });
 
 describe('kit lifecycle', () => {
+    it('retries a failed kit import and reuses the successful initialization', async () => {
+        vi.doMock(KIT_PATH, () => {
+            throw new Error('Wallet bundle unavailable');
+        });
+        const { stellarKitAdapter } = await loadAdapter();
+        await expect(stellarKitAdapter.connect()).rejects.toThrow();
+        expect(kitMock.init).not.toHaveBeenCalled();
+
+        vi.doMock(KIT_PATH, () => ({ StellarWalletsKit: kitMock }));
+        await expect(stellarKitAdapter.connect()).resolves.toMatchObject({ address: 'GADDRESS' });
+        await expect(stellarKitAdapter.connect()).resolves.toMatchObject({ address: 'GADDRESS' });
+        expect(kitMock.init).toHaveBeenCalledTimes(1);
+    });
+
     it('initialises once even under concurrent callers', async () => {
         const { stellarKitAdapter } = await loadAdapter();
         window.localStorage.setItem('certchain.wallet.selectedId', 'freighter');

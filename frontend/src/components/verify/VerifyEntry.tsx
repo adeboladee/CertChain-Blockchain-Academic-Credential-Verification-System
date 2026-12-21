@@ -143,8 +143,8 @@ export function VerifyEntry({
                                       ? 'border-success/30 bg-success/8 text-foreground'
                                       : 'border-border bg-secondary/50 text-foreground',
                             )}
-                            role="status"
-                            aria-live="polite"
+                            role={failed ? 'alert' : 'status'}
+                            aria-live={failed ? 'assertive' : 'polite'}
                             aria-atomic="true"
                         >
                             <span className="flex items-start gap-2">

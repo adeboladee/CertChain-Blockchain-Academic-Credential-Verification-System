@@ -334,7 +334,7 @@ export function CredentialUploadForm({
                     )}
                     <Button
                         type="submit"
-                        disabled={isSubmitting || !selectedFile}
+                        disabled={isSubmitting || !signer || !selectedFile}
                         className="w-full "
                     >
                         {isSubmitting ? (

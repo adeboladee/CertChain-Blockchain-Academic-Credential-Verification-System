@@ -21,6 +21,20 @@ const INSTITUTION_APIKEYS_CREATE_QUOTA = {
     prefix: 'institution-apikeys-user',
 } as const;
 
+const INSTITUTION_APIKEYS_DELETE_IP_LIMIT = {
+    windowSeconds: 60,
+    maxRequests: 30,
+    prefix: 'institution-apikeys-delete-ip',
+} as const;
+
+const INSTITUTION_APIKEYS_DELETE_QUOTA = {
+    windowSeconds: 60,
+    maxRequests: 10,
+    prefix: 'institution-apikeys-delete-user',
+} as const;
+
+const API_KEY_NAME_MAX_LENGTH = 100;
+
 function generateRandomKey() {
     return 'sk_acredia_' + randomBytes(24).toString('base64url');
 }
@@ -79,9 +93,15 @@ export async function POST(request: NextRequest) {
         if (quotaRateLimitResponse) return quotaRateLimitResponse;
 
         const body = await request.json().catch(() => ({}));
-        const name = body.name?.trim();
+        const name = typeof body.name === 'string' ? body.name.trim() : '';
         if (!name) {
             return NextResponse.json({ success: false, error: 'Name is required' }, { status: 400 });
+        }
+        if (name.length > API_KEY_NAME_MAX_LENGTH) {
+            return NextResponse.json(
+                { success: false, error: `Name must be ${API_KEY_NAME_MAX_LENGTH} characters or fewer` },
+                { status: 400 },
+            );
         }
 
         const supabase = getServiceRoleClient();
@@ -117,6 +137,9 @@ export async function POST(request: NextRequest) {
 
 export async function DELETE(request: NextRequest) {
     try {
+        const ipRateLimitResponse = await enforceRateLimit(request, INSTITUTION_APIKEYS_DELETE_IP_LIMIT);
+        if (ipRateLimitResponse) return ipRateLimitResponse;
+
         const auth = await requireInstitutionRequest(request);
         if (!auth.ok) {
             return NextResponse.json({ success: false, error: auth.error }, { status: auth.status });
@@ -128,6 +151,12 @@ export async function DELETE(request: NextRequest) {
             );
         }
 
+        const quotaRateLimitResponse = await enforceRateLimit(request, {
+            ...INSTITUTION_APIKEYS_DELETE_QUOTA,
+            identifier: auth.institutionId,
+        });
+        if (quotaRateLimitResponse) return quotaRateLimitResponse;
+
         const body = await request.json().catch(() => ({}));
         const id = body.id;
         if (!id) {
@@ -135,14 +164,18 @@ export async function DELETE(request: NextRequest) {
         }
 
         const supabase = getServiceRoleClient();
-        const { error } = await supabase
+        const { data: revokedKeys, error } = await supabase
             .from('api_keys')
             .update({ revoked: true })
             .eq('id', id)
-            .eq('institution_id', auth.institutionId);
+            .eq('institution_id', auth.institutionId)
+            .select('id');
 
         if (error) {
             throw error;
+        }
+        if (!revokedKeys?.length) {
+            return NextResponse.json({ success: false, error: 'API key not found' }, { status: 404 });
         }
 
         return NextResponse.json({ success: true });

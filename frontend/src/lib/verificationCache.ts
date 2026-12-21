@@ -96,12 +96,14 @@ async function redisDel(key: string): Promise<void> {
 // Cache key builders
 // ---------------------------------------------------------------------------
 
+const CACHE_SCHEMA_VERSION = process.env.VERIFICATION_CACHE_SCHEMA_VERSION || 'v2';
+
 function immutableKey(tokenId: string): string {
-    return `verify:immutable:${tokenId}`;
+    return `verify:${CACHE_SCHEMA_VERSION}:immutable:${tokenId}`;
 }
 
 function revocationKey(tokenId: string): string {
-    return `verify:revoked:${tokenId}`;
+    return `verify:${CACHE_SCHEMA_VERSION}:revoked:${tokenId}`;
 }
 
 // ---------------------------------------------------------------------------

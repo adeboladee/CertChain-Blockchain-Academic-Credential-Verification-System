@@ -20,6 +20,7 @@ import { Card } from '@/components/ui/card';
 import QRCodeModal from './QRCodeModal';
 import { buildStandardsExportDocument, downloadJsonFile, getLinkedInShareUrl } from '@/lib/standardsExport';
 import { captureException } from '@/lib/debug';
+import { toast } from 'sonner';
 
 export interface PublicCredentialCardData {
     tokenId: string;
@@ -79,11 +80,16 @@ export function PublicCredentialCard({ credential }: PublicCredentialCardProps) 
         certUrl: shareUrl,
     });
 
-    const handleCopyLink = () => {
+    const handleCopyLink = async () => {
         if (!shareUrl) return;
-        void navigator.clipboard.writeText(shareUrl);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
+        try {
+            await navigator.clipboard.writeText(shareUrl);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 2000);
+        } catch (err) {
+            captureException(err, { context: 'PublicCredentialCard_copyLink' });
+            toast.error('Failed to copy share link. Please try again.');
+        }
     };
 
     const handleDownloadVc = async () => {
@@ -106,7 +112,7 @@ export function PublicCredentialCard({ credential }: PublicCredentialCardProps) 
             downloadJsonFile(document, `credential-${credential.tokenId}-verifiable-credential.json`);
         } catch (err) {
             captureException(err, { context: 'PublicCredentialCard_downloadVc' });
-            alert('Failed to build the Verifiable Credential export. Please try again.');
+            toast.error('Failed to build the Verifiable Credential export. Please try again.');
         } finally {
             setDownloading(false);
         }

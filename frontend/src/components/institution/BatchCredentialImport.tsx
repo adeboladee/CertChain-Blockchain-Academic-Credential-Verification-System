@@ -248,11 +248,11 @@ export function BatchCredentialImport({
                     <Button
                         type="button"
                         className="w-full"
-                        disabled={validRows.length === 0 || isBusy || !account}
+                        disabled={validRows.length === 0 || isBusy || !signer}
                         onClick={() => handleIssue(validRows)}
                     >
-                        {!account
-                            ? 'Connect your wallet to issue'
+                        {!signer
+                            ? 'Connect a signing wallet to issue'
                             : `Issue ${validRows.length} credential${validRows.length === 1 ? '' : 's'}`}
                     </Button>
                 </div>
