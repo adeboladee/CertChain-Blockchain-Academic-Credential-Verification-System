@@ -1,31 +1,26 @@
-# Handle profile and credential backfill failures (#292)
+# Handle profile and credential backfill failures in claim verification (#292)
 
 ## Summary
-
-The claim verification flow backfilled the credential's `student_id` without checking the result. If the Supabase update failed (e.g., RLS violation, constraint violation), the dashboard would later be unable to find the student's credentials. This PR adds explicit error handling and reporting.
+The claim endpoint ignored both the profile upsert result and the credential
+backfill result, so it could return success with a missing profile or unlinked
+credentials. Both writes are now checked; failures roll back the created account
+and return an error rather than a false-success response.
 
 ## Changes
-
-### `frontend/src/lib/claimBackfillResult.ts` (new)
-- `ClaimBackfillResult` interface with `success`, `error?`, and `studentId` fields
-- `claimBackfillResult(studentId, walletAddress)` helper returning a typed result
-
-### `frontend/src/app/api/claim/verify/route.ts`
-- The credential backfill `.update(...).eq(...)` result is now inspected
-- A failed backfill throws immediately, which is caught by the `catch` block, logged via `captureException`, and returns a 500 error with a generic message
-- Successful backfills continue to behave as before, and the dashboard can now reliably find credentials
-
-### `frontend/tests/claimBackfillResult.test.ts` (new)
-- Covers the `ClaimBackfillResult` interface and `claimBackfillResult` helper
+- `frontend/src/app/api/claim/verify/route.ts`:
+  - `profiles.upsert` result is inspected; on error the auth user is deleted and
+    a 500 is returned.
+  - `credentials.update` backfill result is inspected; on error the newly
+    created student (if any) and auth user are deleted and a 500 is returned.
+  - Both failures are logged and captured before the rollback.
 
 ## Acceptance criteria
-
-- [x] Failed credential backfills are caught and logged
-- [x] Dashboard reliably finds credentials after a successful claim
-- [x] No change to the user-visible claim success flow on valid inputs
+- [x] Failed profile/backfill writes return an error, never false success.
+- [x] Successful claims still link credentials and create the profile.
+- [x] Rollback leaves no partially persisted account for a retry.
 
 ## Validation
-
-`npm --prefix frontend test -- --run tests/claimBackfillResult.test.ts`
+Static regression test included; integration test with Supabase not run here
+(no database/credentials).
 
 closes #292
