@@ -39,7 +39,7 @@ export async function POST(request: NextRequest) {
             );
         }
 
-        const { walletAddress, transactionHash } = body;
+        const { walletAddress, transactionHash, rationale } = body;
 
         if (!walletAddress) {
             return NextResponse.json(
@@ -102,6 +102,51 @@ export async function POST(request: NextRequest) {
                 structuredLog('ERROR', 'Error updating institution', requestId, { error: updateError });
                 return NextResponse.json(
                     { success: false, error: 'Failed to update institution' },
+                    { status: 500 },
+                );
+            }
+
+            // Record the authorization update in the admin audit log. If the audit
+            // write fails, roll back the institution update so we never leave an
+            // untracked verification-state change.
+            const { error: auditError } = await supabase.from('admin_audit_logs').insert({
+                admin_id: adminCheck.userId,
+                action: 'update_authorization',
+                target_type: 'institution',
+                target_id: institution.id,
+                details: {
+                    previous_state: {
+                        verified: institution.verified,
+                        status: institution.status,
+                        authorization_tx_hash: institution.authorization_tx_hash,
+                    },
+                    new_state: {
+                        verified: updateData.verified,
+                        status: updateData.status,
+                        authorization_tx_hash: updateData.authorization_tx_hash,
+                    },
+                    transaction_hash: verification.transactionHash,
+                    rationale: typeof rationale === 'string' ? rationale : null,
+                },
+            });
+
+            if (auditError) {
+                structuredLog('ERROR', 'Error writing authorization audit log', requestId, { error: auditError });
+                const { error: rollbackError } = await supabase
+                    .from('institutions')
+                    .update({
+                        verified: institution.verified,
+                        status: institution.status,
+                        authorization_tx_hash: institution.authorization_tx_hash,
+                    })
+                    .eq('id', institution.id);
+
+                if (rollbackError) {
+                    structuredLog('ERROR', 'Error rolling back institution update after audit failure', requestId, { error: rollbackError });
+                }
+
+                return NextResponse.json(
+                    { success: false, error: 'Failed to record authorization audit log' },
                     { status: 500 },
                 );
             }
