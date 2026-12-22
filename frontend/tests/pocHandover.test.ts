@@ -8,6 +8,9 @@ type MockDbState = {
     auditLogs: Array<Record<string, unknown>>;
     authUserEmail: string;
     profileRole: string;
+    existingUsers: Array<{ id: string; email: string }>;
+    listUsersError: string | null;
+    createUserAlreadyExists: boolean;
     /** Injected per-test to make specific operations fail. */
     failOn: Partial<{
         createUser: boolean;
@@ -44,6 +47,9 @@ const state: MockDbState = {
     auditLogs: [],
     authUserEmail: 'admin@example.com',
     profileRole: 'admin',
+    existingUsers: [],
+    listUsersError: null,
+    createUserAlreadyExists: false,
     failOn: {},
 };
 
@@ -71,6 +77,21 @@ vi.mock('@supabase/supabase-js', () => ({
                         if (state.failOn.createUser) {
                             return { data: null, error: { message: 'Internal server error' } };
                         }
+                        if (
+                            state.createUserAlreadyExists ||
+                            state.existingUsers.some(
+                                (user) =>
+                                    user.email.toLowerCase() === email.trim().toLowerCase(),
+                            )
+                        ) {
+                            return {
+                                data: null,
+                                error: {
+                                    message:
+                                        'A user with this email address has already been registered',
+                                },
+                            };
+                        }
                         const newId = `user-${email.split('@')[0]}`;
                         return {
                             data: {
@@ -83,10 +104,25 @@ vi.mock('@supabase/supabase-js', () => ({
                             error: null,
                         };
                     }),
-                    listUsers: vi.fn(async () => ({
-                        data: { users: [] },
-                        error: null,
-                    })),
+                    listUsers: vi.fn(
+                        async ({ page, perPage }: { page?: number; perPage?: number } = {}) => {
+                            if (state.listUsersError) {
+                                return {
+                                    data: null,
+                                    error: { message: state.listUsersError },
+                                };
+                            }
+                            const currentPage = page ?? 1;
+                            const pageSize = perPage ?? 50;
+                            const start = (currentPage - 1) * pageSize;
+                            return {
+                                data: {
+                                    users: state.existingUsers.slice(start, start + pageSize),
+                                },
+                                error: null,
+                            };
+                        },
+                    ),
                     generateLink: vi.fn(async ({ type, email: _email }: { type: string; email: string }) => {
                         if (state.failOn.linkGeneration) {
                             return { data: null, error: { message: 'Link generation failed' } };
@@ -220,6 +256,9 @@ describe('POST /api/admin/institutions/[id]/poc-handover', () => {
             },
         ];
         state.auditLogs = [];
+        state.existingUsers = [];
+        state.listUsersError = null;
+        state.createUserAlreadyExists = false;
         state.failOn = {};
     });
 
@@ -498,5 +537,124 @@ describe('POST /api/admin/institutions/[id]/poc-handover', () => {
 
         // Old POC was still deactivated — handover did not stop at link failure.
         expect(state.profiles['user-old-poc'].is_active).toBe(false);
+    });
+
+    it('finds an existing POC beyond the first page and completes handover', async () => {
+        state.existingUsers = [
+            ...Array.from({ length: 1000 }, (_, index) => ({
+                id: `filler-${index}`,
+                email: `filler-${index}@example.com`,
+            })),
+            { id: 'user-existing-poc', email: 'Alistair.Finch@Oxford.EDU' },
+        ];
+
+        const { POST } = await import(
+            '../src/app/api/admin/institutions/[id]/poc-handover/route'
+        );
+
+        const request = new NextRequest(
+            'http://localhost:3000/api/admin/institutions/11111111-1111-4111-a111-111111111111/poc-handover',
+            {
+                method: 'POST',
+                headers: new Headers({
+                    authorization: 'Bearer valid-admin-token',
+                    'content-type': 'application/json',
+                }),
+                body: JSON.stringify({
+                    newPocName: 'Dr. Alistair Finch',
+                    newPocEmail: 'alistair.finch@oxford.edu',
+                    requesterEmail: 'registrar@oxford.edu',
+                    verificationMethod: 'Official registrar letter on university letterhead',
+                }),
+            },
+        );
+
+        const response = await POST(request, {
+            params: Promise.resolve({ id: '11111111-1111-4111-a111-111111111111' }),
+        });
+
+        expect(response.status).toBe(200);
+        const json = await response.json();
+        expect(json.success).toBe(true);
+        expect(state.profiles['user-existing-poc'].is_active).toBe(true);
+        expect(
+            state.institutionUsers.some(
+                (membership) => membership.auth_user_id === 'user-existing-poc',
+            ),
+        ).toBe(true);
+        expect(state.profiles['user-old-poc'].is_active).toBe(false);
+    });
+
+    it('propagates listUsers errors during POC handover lookup', async () => {
+        state.createUserAlreadyExists = true;
+        state.listUsersError = 'auth directory unavailable';
+
+        const { POST } = await import(
+            '../src/app/api/admin/institutions/[id]/poc-handover/route'
+        );
+
+        const request = new NextRequest(
+            'http://localhost:3000/api/admin/institutions/11111111-1111-4111-a111-111111111111/poc-handover',
+            {
+                method: 'POST',
+                headers: new Headers({
+                    authorization: 'Bearer valid-admin-token',
+                    'content-type': 'application/json',
+                }),
+                body: JSON.stringify({
+                    newPocName: 'Jane New',
+                    newPocEmail: 'jane.new@oxford.edu',
+                    requesterEmail: 'registrar@oxford.edu',
+                    verificationMethod: 'Video call identity check',
+                }),
+            },
+        );
+
+        const response = await POST(request, {
+            params: Promise.resolve({ id: '11111111-1111-4111-a111-111111111111' }),
+        });
+
+        expect(response.status).toBe(500);
+        const json = await response.json();
+        expect(json.success).toBe(false);
+        expect(json.error).toContain('auth directory unavailable');
+        expect(state.profiles['user-old-poc'].is_active).toBe(true);
+        expect(state.institution?.email).toBe('old.poc@oxford.edu');
+    });
+
+    it('stops cleanly when an existing POC is not found on the final page', async () => {
+        state.createUserAlreadyExists = true;
+        state.existingUsers = [{ id: 'someone-else', email: 'someone@example.com' }];
+
+        const { POST } = await import(
+            '../src/app/api/admin/institutions/[id]/poc-handover/route'
+        );
+
+        const request = new NextRequest(
+            'http://localhost:3000/api/admin/institutions/11111111-1111-4111-a111-111111111111/poc-handover',
+            {
+                method: 'POST',
+                headers: new Headers({
+                    authorization: 'Bearer valid-admin-token',
+                    'content-type': 'application/json',
+                }),
+                body: JSON.stringify({
+                    newPocName: 'Jane New',
+                    newPocEmail: 'jane.new@oxford.edu',
+                    requesterEmail: 'registrar@oxford.edu',
+                    verificationMethod: 'Video call identity check',
+                }),
+            },
+        );
+
+        const response = await POST(request, {
+            params: Promise.resolve({ id: '11111111-1111-4111-a111-111111111111' }),
+        });
+
+        expect(response.status).toBe(500);
+        const json = await response.json();
+        expect(json.success).toBe(false);
+        expect(state.profiles['user-old-poc'].is_active).toBe(true);
+        expect(state.institution?.email).toBe('old.poc@oxford.edu');
     });
 });

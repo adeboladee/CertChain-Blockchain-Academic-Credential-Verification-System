@@ -4,6 +4,7 @@ import { getServiceRoleClient, requireAuthenticatedRequest } from '@/lib/serverA
 import { enforceRateLimit } from '@/lib/rateLimit';
 import { structuredLog, captureException } from '@/lib/debug';
 import { canWrite, resolveInstitutionForUser } from '@/lib/institutionMembership';
+import { authErrorMessage, findUserByEmail } from '@/lib/auth/findUserByEmail';
 
 export const dynamic = 'force-dynamic';
 
@@ -120,13 +121,22 @@ export async function POST(
 
             if (createError) {
                 if (createError.message.toLowerCase().includes('already')) {
-                    const { data: listData } = await supabase.auth.admin.listUsers({
-                        perPage: 1000,
-                    });
-                    authUserId =
-                        listData?.users.find(
-                            (user) => user.email?.toLowerCase() === student.email.toLowerCase(),
-                        )?.id ?? null;
+                    const lookup = await findUserByEmail(supabase, student.email);
+
+                    if (lookup.error) {
+                        structuredLog('ERROR', 'Failed to look up existing student auth user', requestId, {
+                            error: lookup.error,
+                        });
+                        return NextResponse.json(
+                            {
+                                success: false,
+                                error: `Failed to provision student account: ${authErrorMessage(lookup.error)}`,
+                            },
+                            { status: 500 },
+                        );
+                    }
+
+                    authUserId = lookup.user?.id ?? null;
                 }
 
                 if (!authUserId) {

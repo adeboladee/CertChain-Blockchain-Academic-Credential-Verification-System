@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { getServiceRoleClient, requireAdminRequest } from '@/lib/serverAuth';
 import { enforceRateLimit } from '@/lib/rateLimit';
 import { structuredLog, captureException } from '@/lib/debug';
+import { authErrorMessage, findUserByEmail } from '@/lib/auth/findUserByEmail';
 
 export const dynamic = 'force-dynamic';
 
@@ -137,16 +138,23 @@ export async function POST(
         if (createUserError) {
             // User already exists in auth — locate the existing record.
             if (createUserError.message.toLowerCase().includes('already')) {
-                const { data: listData, error: listError } =
-                    await supabase.auth.admin.listUsers({ perPage: 1000 });
-                if (!listError && listData?.users) {
-                    const existing = listData.users.find(
-                        (u) => u.email?.toLowerCase() === newPocEmail.toLowerCase(),
+                const lookup = await findUserByEmail(supabase, newPocEmail);
+
+                if (lookup.error) {
+                    structuredLog('ERROR', 'Failed to look up existing POC user', requestId, {
+                        error: lookup.error,
+                        newPocEmail,
+                    });
+                    return NextResponse.json(
+                        {
+                            success: false,
+                            error: `Failed to provision new POC user: ${authErrorMessage(lookup.error)}`,
+                        },
+                        { status: 500 },
                     );
-                    if (existing) {
-                        newAuthUserId = existing.id;
-                    }
                 }
+
+                newAuthUserId = lookup.user?.id ?? null;
             }
 
             if (!newAuthUserId) {

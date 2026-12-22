@@ -4,6 +4,11 @@ import { getServiceRoleClient, requireAdminRequest } from '@/lib/serverAuth';
 import { enforceRateLimit } from '@/lib/rateLimit';
 import { structuredLog, captureException } from '@/lib/debug';
 import { isValidStellarAddress } from '@/lib/contracts';
+import {
+    authErrorMessage,
+    findUserByEmail,
+    isExistingUserError,
+} from '@/lib/auth/findUserByEmail';
 
 export const dynamic = 'force-dynamic';
 
@@ -256,6 +261,8 @@ export async function POST(request: NextRequest) {
         const { name, pocName, pocEmail, walletAddress, country, accreditationRef, internalNotes } =
             parsed.data;
 
+        const supabase = getServiceRoleClient();
+
         const { data: institution, error: institutionError } = await supabase
             .from('institutions')
             .insert({
@@ -297,7 +304,61 @@ export async function POST(request: NextRequest) {
             },
         });
 
-        if (inviteError || !inviteData?.user) {
+        let authUserId: string | null = null;
+        let inviteLink: string | null = null;
+
+        if (!inviteError && inviteData?.user) {
+            authUserId = inviteData.user.id;
+            inviteLink = inviteData.properties?.action_link ?? null;
+        } else if (isExistingUserError(inviteError)) {
+            const lookup = await findUserByEmail(supabase, pocEmail);
+
+            if (lookup.error) {
+                structuredLog('ERROR', 'Error looking up existing POC user', requestId, {
+                    error: lookup.error,
+                });
+                return NextResponse.json(
+                    {
+                        success: false,
+                        error: `Failed to generate invite link: ${authErrorMessage(lookup.error)}`,
+                    },
+                    { status: 500 },
+                );
+            }
+
+            if (lookup.user) {
+                authUserId = lookup.user.id;
+                const { data: existingLinkData, error: existingLinkError } =
+                    await supabase.auth.admin.generateLink({
+                        type: 'recovery',
+                        email: pocEmail,
+                        options: {
+                            data: {
+                                institution_id: institution.id,
+                                full_name: pocName,
+                                role: 'institution_admin',
+                            },
+                        },
+                    });
+
+                if (existingLinkError || !existingLinkData?.properties?.action_link) {
+                    structuredLog('ERROR', 'Error generating invite link for existing POC', requestId, {
+                        error: existingLinkError,
+                    });
+                    return NextResponse.json(
+                        {
+                            success: false,
+                            error: `Failed to generate invite link: ${authErrorMessage(existingLinkError)}`,
+                        },
+                        { status: 500 },
+                    );
+                }
+
+                inviteLink = existingLinkData.properties.action_link;
+            }
+        }
+
+        if (!authUserId) {
             structuredLog('ERROR', 'Error generating invite link', requestId, {
                 error: inviteError,
             });
@@ -309,7 +370,7 @@ export async function POST(request: NextRequest) {
 
         const { error: linkError } = await supabase.from('institution_users').insert({
             institution_id: institution.id,
-            user_id: inviteData.user.id,
+            user_id: authUserId,
             role: 'institution_admin',
             full_name: pocName,
         });
@@ -327,7 +388,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({
             success: true,
             institutionId: institution.id,
-            inviteLink: inviteData.properties?.action_link ?? null,
+            inviteLink,
         });
     } catch (error) {
         captureException(error, { context: 'adminCreateInstitution' });
