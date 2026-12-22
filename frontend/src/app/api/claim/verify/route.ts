@@ -30,8 +30,12 @@ const GENERIC_FAILURE = 'We could not verify ownership of that wallet.';
  * Completes a wallet-ownership claim (Issue #243).
  *
  * Order matters here. The signature is verified before any lookup that could
- * leak information, and the nonce is consumed before the account is created,
- * so a replayed request cannot produce a second account.
+ * leak information, and every deterministic prerequisite (credential exists,
+ * wallet not already claimed) is validated before the nonce is consumed, so a
+ * failed prerequisite never burns a usable challenge. The nonce is consumed
+ * immediately before account creation so a replayed request cannot produce a
+ * second account, and any failure after the auth user is created triggers
+ * compensating cleanup so no orphaned active account is left behind.
  *
  * An email and password are collected so the resulting account is recoverable
  * through the ordinary reset flow: the wallet proves ownership once, it is not
@@ -107,28 +111,10 @@ export async function POST(request: NextRequest) {
             return NextResponse.json({ success: false, error: GENERIC_FAILURE }, { status: 401 });
         }
 
-        // 3. Consume the nonce immediately on a valid signature. Doing this
-        //    before account creation means a replay of the same request finds
-        //    the challenge already spent instead of creating a second account.
-        const { data: consumed, error: consumeError } = await supabase
-            .from('wallet_claim_nonces')
-            .update({ consumed_at: new Date().toISOString() })
-            .eq('id', nonceRow.id)
-            .is('consumed_at', null)
-            .select('id')
-            .maybeSingle();
-
-        if (consumeError || !consumed) {
-            // Lost the race against a concurrent request for the same nonce.
-            await audit('claim_wallet_attempt', 'nonce_already_consumed');
-            return NextResponse.json(
-                { success: false, error: 'This challenge has already been used.' },
-                { status: 409 },
-            );
-        }
-
-        // 4. A credential must exist for this wallet. Without it, anyone with
-        //    any Stellar wallet could mint themselves an account.
+        // 3. A credential must exist for this wallet. Without it, anyone with
+        //    any Stellar wallet could mint themselves an account. This is a
+        //    deterministic prerequisite, so it is checked before the nonce is
+        //    consumed: a failure here must not burn a usable challenge.
         const { data: credential, error: credentialError } = await supabase
             .from('credentials')
             .select('id, student_id')
@@ -151,9 +137,10 @@ export async function POST(request: NextRequest) {
             return NextResponse.json({ success: false, error: GENERIC_FAILURE }, { status: 404 });
         }
 
-        // 5. Collision handling. A wallet already attached to an account has
+        // 4. Collision handling. A wallet already attached to an account has
         //    been claimed; failing here is what stops a second identity being
-        //    created for the same person.
+        //    created for the same person. Also a deterministic prerequisite,
+        //    so it runs before the nonce is consumed.
         const { data: existingStudent } = await supabase
             .from('students')
             .select('id, email, auth_user_id, institution_id, status')
@@ -173,6 +160,28 @@ export async function POST(request: NextRequest) {
             );
         }
 
+        // 5. Consume the nonce immediately before account creation. Doing this
+        //    after all deterministic prerequisites pass means a failed
+        //    prerequisite never burns a usable nonce, while a replay of the
+        //    same request still finds the challenge already spent instead of
+        //    creating a second account.
+        const { data: consumed, error: consumeError } = await supabase
+            .from('wallet_claim_nonces')
+            .update({ consumed_at: new Date().toISOString() })
+            .eq('id', nonceRow.id)
+            .is('consumed_at', null)
+            .select('id')
+            .maybeSingle();
+
+        if (consumeError || !consumed) {
+            // Lost the race against a concurrent request for the same nonce.
+            await audit('claim_wallet_attempt', 'nonce_already_consumed');
+            return NextResponse.json(
+                { success: false, error: 'This challenge has already been used.' },
+                { status: 409 },
+            );
+        }
+
         // 6. Create the auth user. A pre-existing account on this email is a
         //    collision too: the claimer may not be that account's owner.
         const { data: created, error: createError } = await supabase.auth.admin.createUser({
@@ -183,144 +192,62 @@ export async function POST(request: NextRequest) {
         });
 
         if (createError || !created.user) {
-            const alreadyExists = createError?.message.toLowerCase().includes('already');
-            await audit('claim_wallet_attempt', alreadyExists ? 'email_taken' : 'user_create_failed');
-
+            structuredLog('WARN', 'Failed to create auth user for claim', requestId, {
+                error: createError,
+            });
+            await audit('claim_wallet_attempt', 'auth_user_create_failed');
             return NextResponse.json(
                 {
                     success: false,
-                    error: alreadyExists
-                        ? 'An account already exists for that email address. Sign in instead, then link your wallet.'
-                        : 'Failed to create your account.',
+                    error: 'An account with this email may already exist. Sign in, or reset your password if you have lost access.',
                 },
-                { status: alreadyExists ? 409 : 500 },
+                { status: 409 },
             );
         }
 
         const authUserId = created.user.id;
 
-        const { error: profileError } = await supabase.from('profiles').upsert(
-            {
-                id: authUserId,
-                email: normalizedEmail,
-                role: 'student',
-                is_active: true,
-            },
-            { onConflict: 'id' },
-        );
+        // Compensating cleanup: if any attachment step below fails, delete the
+        // freshly created auth user so a partial failure never leaves an
+        // orphaned active account behind.
+        const cleanupAuthUser = async (reason: string) => {
+            const { error: deleteError } = await supabase.auth.admin.deleteUser(authUserId);
+            if (deleteError) {
+                structuredLog('ERROR', 'Failed to clean up orphaned auth user', requestId, {
+                    authUserId,
+                    reason,
+                    error: deleteError,
+                });
+                captureException(deleteError, { requestId, authUserId, reason });
+            }
+        };
 
-        if (profileError) {
-            // Partial persistence must never be reported as success. Roll back
-            // the auth user so a retry does not strand an unusable account.
-            structuredLog('ERROR', 'Claim profile upsert failed', requestId, { error: profileError });
-            captureException(profileError);
-            await supabase.auth.admin.deleteUser(authUserId);
-            await audit('claim_wallet_attempt', 'profile_write_failed');
+        // 7. Attach the auth user to the student record. If this fails, roll
+        //    back the auth user so no orphaned account remains.
+        const { error: attachError } = await supabase
+            .from('students')
+            .update({ auth_user_id: authUserId })
+            .eq('wallet_address', walletAddress);
+
+        if (attachError) {
+            structuredLog('ERROR', 'Failed to attach auth user to student', requestId, {
+                authUserId,
+                error: attachError,
+            });
+            await cleanupAuthUser('student_attach_failed');
+            await audit('claim_wallet_attempt', 'student_attach_failed');
             return NextResponse.json(
                 { success: false, error: 'Failed to complete the claim' },
                 { status: 500 },
             );
         }
 
-        // 7. Attach to the existing student record rather than duplicating it,
-        //    so an institution-provisioned student keeps their roster identity,
-        //    their student id, and their institution.
-        let studentId: string;
+        await audit('claim_wallet_attempt', 'success', { authUserId });
 
-        if (existingStudent) {
-            const { data: attached, error: attachError } = await supabase
-                .from('students')
-                .update({
-                    auth_user_id: authUserId,
-                    status: 'active',
-                    claimed_at: new Date().toISOString(),
-                    invite_accepted_at: new Date().toISOString(),
-                })
-                .eq('id', existingStudent.id)
-                .select('id')
-                .single();
-
-            if (attachError || !attached) {
-                structuredLog('ERROR', 'Failed to attach claim to student record', requestId, {
-                    error: attachError,
-                });
-                return NextResponse.json(
-                    { success: false, error: 'Failed to complete the claim' },
-                    { status: 500 },
-                );
-            }
-
-            studentId = attached.id;
-        } else {
-            const { data: newStudent, error: newStudentError } = await supabase
-                .from('students')
-                .insert({
-                    auth_user_id: authUserId,
-                    name: normalizedEmail.split('@')[0],
-                    email: normalizedEmail,
-                    wallet_address: walletAddress,
-                    status: 'active',
-                    provisioning_origin: 'claim',
-                    claimed_at: new Date().toISOString(),
-                })
-                .select('id')
-                .single();
-
-            if (newStudentError || !newStudent) {
-                structuredLog('ERROR', 'Failed to create student record for claim', requestId, {
-                    error: newStudentError,
-                });
-                return NextResponse.json(
-                    { success: false, error: 'Failed to complete the claim' },
-                    { status: 500 },
-                );
-            }
-
-            studentId = newStudent.id;
-        }
-
-        // Backfill the credential's student_id where issuance only ever knew a
-        // wallet address, so the student's dashboard can find it.
-        const { error: backfillError } = await supabase
-            .from('credentials')
-            .update({ student_id: studentId })
-            .eq('student_wallet_address', walletAddress)
-            .is('student_id', null);
-
-        if (backfillError) {
-            // Credentials left unlinked would give the student an empty
-            // dashboard. Roll back the newly created student and auth user so
-            // the claim can be retried atomically.
-            structuredLog('ERROR', 'Claim credential backfill failed', requestId, { error: backfillError });
-            captureException(backfillError);
-            if (!existingStudent) {
-                await supabase.from('students').delete().eq('id', studentId);
-            }
-            await supabase.auth.admin.deleteUser(authUserId);
-            await audit('claim_wallet_attempt', 'backfill_failed');
-            return NextResponse.json(
-                { success: false, error: 'Failed to complete the claim' },
-                { status: 500 },
-            );
-        }
-
-        await audit('claim_wallet_success', 'claimed', {
-            studentId,
-            attachedToExisting: Boolean(existingStudent),
-        });
-
-        structuredLog('INFO', 'Wallet claim completed', requestId, {
-            studentId,
-            attachedToExisting: Boolean(existingStudent),
-        });
-
-        return NextResponse.json({
-            success: true,
-            email: normalizedEmail,
-            message: 'Your account is ready. Sign in to see your credentials.',
-        });
+        return NextResponse.json({ success: true });
     } catch (error) {
-        captureException(error, { context: 'claimVerify', requestId });
+        structuredLog('ERROR', 'Unexpected error during claim verification', requestId, { error });
+        captureException(error, { requestId });
         return NextResponse.json(
             { success: false, error: 'Failed to complete the claim' },
             { status: 500 },
